@@ -18,6 +18,8 @@
 #include <acpi/acpi_gnvs.h>
 #include <acpi/acpi_iort.h>
 #include <acpi/acpi_ivrs.h>
+#include <acpi/acpi_pcct.h>
+#include <acpi/acpi_vfct.h>
 #include <acpi/acpigen.h>
 #include <cbfs.h>
 #include <cbmem.h>
@@ -30,6 +32,8 @@
 #include <device/pci.h>
 #if CONFIG(AMD_CRB_FTPM)
 #include <drivers/amd/ftpm/tpm.h>
+#elif CONFIG(AMPERE_CRB_FTPM)
+#include <drivers/ampere/ftpm/tpm.h>
 #else
 #include <drivers/crb/tpm.h>
 #endif
@@ -109,8 +113,8 @@ void acpi_add_table(acpi_rsdp_t *rsdp, void *table)
 		i + 1, entries_num, xsdt->header.length);
 }
 
-static enum cb_err acpi_fill_header(acpi_header_t *header, const char name[4],
-				    enum acpi_tables table, uint32_t size)
+enum cb_err acpi_fill_header(acpi_header_t *header, const char name[4],
+			     enum acpi_tables table, uint32_t size)
 {
 	if (!header)
 		return CB_ERR;
@@ -128,8 +132,8 @@ static enum cb_err acpi_fill_header(acpi_header_t *header, const char name[4],
 	return CB_SUCCESS;
 }
 
-static int acpi_create_mcfg_mmconfig(acpi_mcfg_mmconfig_t *mmconfig, u64 base,
-				u16 seg_nr, u8 start, u8 end)
+int acpi_create_mcfg_mmconfig(acpi_mcfg_mmconfig_t *mmconfig, u64 base,
+			      u16 seg_nr, u8 start, u8 end)
 {
 	memset(mmconfig, 0, sizeof(*mmconfig));
 	mmconfig->base_address = base;
@@ -159,7 +163,7 @@ static void acpi_create_madt(acpi_header_t *header, void *unused)
 	header->length = current - (unsigned long)madt;
 }
 
-static unsigned long acpi_fill_mcfg(unsigned long current)
+static unsigned long acpi_fill_mcfg_ecam(unsigned long current)
 {
 	for (int i = 0; i < PCI_SEGMENT_GROUP_COUNT; i++) {
 		current += acpi_create_mcfg_mmconfig((acpi_mcfg_mmconfig_t *)current,
@@ -183,7 +187,9 @@ static void acpi_create_mcfg(acpi_header_t *header, void *unused)
 		return;
 
 	if (CONFIG(ECAM_MMCONF_SUPPORT))
-		current = acpi_fill_mcfg(current);
+		current = acpi_fill_mcfg_ecam(current);
+	else if (CONFIG(ACPI_CUSTOM_MCFG))
+		current = acpi_fill_mcfg(mcfg, current);
 
 	/* (Re)calculate length */
 	header->length = current - (unsigned long)mcfg;
@@ -262,17 +268,22 @@ static void *get_tpm2_log(u32 *size)
 
 static void acpi_create_tpm2(acpi_header_t *header, void *unused)
 {
+	acpi_tpm2_t *tpm2 = (acpi_tpm2_t *)header;
 	u64 control_area;
 	u32 start_method;
+	uint8_t method_params[sizeof(tpm2->msp)] = { 0 };
 
 	if (tlcl_get_family() != TPM_2)
 		return;
 
-	if ((CONFIG(CRB_TPM) || CONFIG(AMD_CRB_FTPM)) && !(CONFIG(SPI_TPM) || CONFIG(I2C_TPM) || CONFIG(MEMORY_MAPPED_TPM)))
+	const bool have_crb_tpm = CONFIG(CRB_TPM) || CONFIG(AMD_CRB_FTPM) ||
+				  CONFIG(AMPERE_CRB_FTPM);
+	const bool have_non_crb_tpm = CONFIG(SPI_TPM) || CONFIG(I2C_TPM) ||
+				      CONFIG(MEMORY_MAPPED_TPM);
+	if (have_crb_tpm && !have_non_crb_tpm)
 		if (!crb_tpm_is_active())
 			return;
 
-	acpi_tpm2_t *tpm2 = (acpi_tpm2_t *)header;
 	u32 tpm2_log_len;
 
 	/*
@@ -289,15 +300,20 @@ static void acpi_create_tpm2(acpi_header_t *header, void *unused)
 	} else if (CONFIG(CRB_TPM) && crb_tpm_is_active()) {
 		control_area = crb_tpm_base_address() + 0x40;
 		start_method = ACPI_TPM2_SM_CRB;
+	} else if (CONFIG(AMPERE_CRB_FTPM) && crb_tpm_is_active()) {
+		control_area = crb_tpm_base_address();
+		start_method = ACPI_TPM2_SM_CRB_AND_ARM_SECURE_MONITOR;
+		acpi_tpm2_fill_start_method_params(method_params, sizeof(method_params));
 	} else {
 		control_area = 0;
 		start_method = ACPI_TPM2_SM_MMIO_TIS;
 	}
-	acpi_write_tpm2(tpm2, lasa, tpm2_log_len, control_area, start_method);
+	acpi_write_tpm2(tpm2, lasa, tpm2_log_len, control_area, start_method, method_params);
 }
 
 void acpi_write_tpm2(acpi_tpm2_t *tpm2, const void *lasa, const u32 tpm2_log_len,
-		     const u64 control_area, const u32 start_method)
+		     const u64 control_area, const u32 start_method,
+		     const uint8_t *method_params)
 {
 	acpi_header_t *header = &tpm2->header;
 	memset(tpm2, 0, sizeof(acpi_tpm2_t));
@@ -307,6 +323,8 @@ void acpi_write_tpm2(acpi_tpm2_t *tpm2, const void *lasa, const u32 tpm2_log_len
 
 	tpm2->control_area = control_area;
 	tpm2->start_method = start_method;
+	if (method_params)
+		memcpy(tpm2->msp, method_params, sizeof(tpm2->msp));
 	tpm2->laml = tpm2_log_len;
 	tpm2->lasa = (uintptr_t)lasa;
 
@@ -692,30 +710,19 @@ void acpi_create_einj(acpi_einj_t *einj, uintptr_t addr, u8 actions)
 	header->checksum = acpi_checksum((void *)einj, sizeof(*einj));
 }
 
-void acpi_create_vfct(const struct device *device,
-		      acpi_vfct_t *vfct,
-		      unsigned long (*acpi_fill_vfct_func)(const struct device *device,
-		      acpi_vfct_t *vfct_struct, unsigned long current))
+static void acpi_create_vfct(acpi_header_t *header, void *unused)
 {
-	acpi_header_t *header = &(vfct->header);
-	unsigned long current = (unsigned long)vfct + sizeof(acpi_vfct_t);
-
-	memset((void *)vfct, 0, sizeof(acpi_vfct_t));
-
-	if (acpi_fill_header(header, "VFCT", VFCT, sizeof(acpi_vfct_t)) != CB_SUCCESS)
+	if (!CONFIG(PCI))
 		return;
 
-	current = acpi_fill_vfct_func(device, vfct, current);
+	acpi_vfct_t *vfct = acpi_allocate_and_fill_vfct();
 
-	/* If no BIOS image, return with header->length == 0. */
-	if (!vfct->VBIOSImageOffset) {
-		header->length = 0;
-		return;
-	}
+	/* Add the VFCT allocated in CBMEM_ID_ACPI_VFCT instead of 'header' */
+	if (get_coreboot_rsdp() && vfct)
+		acpi_add_table((void *)get_coreboot_rsdp(), vfct);
 
-	/* (Re)calculate length and checksum. */
-	header->length = current - (unsigned long)vfct;
-	header->checksum = acpi_checksum((void *)vfct, header->length);
+	/* Setting a length of 0 will cause the caller to omit the table 'header'. */
+	header->length = 0;
 }
 
 void acpi_create_ipmi(const struct device *device,
@@ -981,10 +988,15 @@ static void acpi_write_rsdt(acpi_rsdt_t *rsdt, char *oem_id, char *oem_table_id)
 {
 	acpi_header_t *header = &(rsdt->header);
 
+	/* Clear the entire structure to ensure no garbage values are present. */
+	memset(rsdt, 0, sizeof(acpi_rsdt_t));
+
 	if (acpi_fill_header(header, "RSDT", RSDT, sizeof(acpi_rsdt_t)) != CB_SUCCESS)
 		return;
 
-	/* Entries are filled in later, we come with an empty set. */
+	/* OEM IDs of RSDT and XSDT must match the ones of the SLIC/MSDM table. */
+	memcpy(header->oem_id, oem_id, 6);
+	memcpy(header->oem_table_id, oem_table_id, 8);
 
 	/* Fix checksum. */
 	header->checksum = acpi_checksum((void *)rsdt, sizeof(acpi_rsdt_t));
@@ -994,10 +1006,15 @@ static void acpi_write_xsdt(acpi_xsdt_t *xsdt, char *oem_id, char *oem_table_id)
 {
 	acpi_header_t *header = &(xsdt->header);
 
+	/* Clear the entire structure to ensure no garbage values are present. */
+	memset(xsdt, 0, sizeof(acpi_xsdt_t));
+
 	if (acpi_fill_header(header, "XSDT", XSDT, sizeof(acpi_xsdt_t)) != CB_SUCCESS)
 		return;
 
-	/* Entries are filled in later, we come with an empty set. */
+	/* OEM IDs of RSDT and XSDT must match the ones of the SLIC/MSDM table. */
+	memcpy(header->oem_id, oem_id, 6);
+	memcpy(header->oem_table_id, oem_table_id, 8);
 
 	/* Fix checksum. */
 	header->checksum = acpi_checksum((void *)xsdt, sizeof(acpi_xsdt_t));
@@ -1091,6 +1108,29 @@ unsigned long acpi_create_hest_error_source(acpi_hest_t *hest,
 		header->length += len;
 
 	return len;
+}
+
+/* ACPI 6.2 */
+static void acpi_create_pcct(acpi_header_t *header, void *unused)
+{
+	if (!CONFIG(ACPI_PCCT))
+		return;
+
+	struct acpi_pcct *pcct = (struct acpi_pcct *)header;
+	uintptr_t current = (uintptr_t)(pcct + 1);
+
+	memset(pcct, 0, sizeof(*pcct));
+
+	if (acpi_fill_header(header, "PCCT", PCCT, sizeof(*pcct)) != CB_SUCCESS)
+		return;
+
+	current = acpi_soc_fill_pcct(pcct, current);
+	if (!current) {
+		header->length = 0;
+		return;
+	}
+
+	header->length = current - (uintptr_t)pcct;
 }
 
 /* ACPI 4.0 */
@@ -1390,8 +1430,12 @@ static void acpi_create_spcr(acpi_header_t *header, void *unused)
 		printk(BIOS_ERR, "%s, Invalid serial regwidth\n", __func__);
 	}
 
-	spcr->base_address.addrl = serial.baseaddr;
-	spcr->base_address.addrh = 0;
+	/* Prefer the 64-bit base address, fall back to the deprecated 32-bit
+	   one, e.g. when a fill_lb_serial() implementation only sets the latter. */
+	const uint64_t baseaddr = serial.baseaddr ? serial.baseaddr
+						  : serial.baseaddr_deprecated;
+	spcr->base_address.addrl = baseaddr;
+	spcr->base_address.addrh = baseaddr >> 32;
 	spcr->interrupt_type = 0;
 	spcr->irq = 0;
 	spcr->configured_baudrate = 0; /* Have the OS use whatever is currently set */
@@ -1523,12 +1567,17 @@ static unsigned long write_acpi_tables(const unsigned long start)
 		{ acpi_create_bdat, NULL, sizeof(acpi_bdat_t) },
 		{ acpi_create_spcr, NULL, sizeof(acpi_spcr_t) },
 		{ acpi_create_gtdt, NULL, sizeof(acpi_gtdt_t) },
+		{ acpi_create_pcct, NULL, sizeof(struct acpi_pcct) },
 		{ acpi_create_pptt, NULL, sizeof(acpi_pptt_t) },
 		{ acpi_create_iort, NULL, sizeof(acpi_iort_t) },
 		{ acpi_create_wdat, NULL, sizeof(acpi_wdat_t) },
+		{ acpi_create_vfct, NULL, sizeof(acpi_vfct_t)},
 	};
 
 	current = start;
+
+	memcpy(oem_id, OEM_ID, 6);
+	memcpy(oem_table_id, ACPI_TABLE_CREATOR, 8);
 
 	/* Align ACPI tables to 16byte */
 	current = acpi_align_current(current);
@@ -1599,12 +1648,11 @@ static unsigned long write_acpi_tables(const unsigned long start)
 
 		/* Write object to declare coreboot tables */
 		acpi_ssdt_write_cbtable();
+		current = (unsigned long)acpigen_get_current();
 
 		/* (Re)calculate length and checksum. */
 		ssdt->length = current - (unsigned long)ssdt;
 		ssdt->checksum = acpi_checksum((void *)ssdt, ssdt->length);
-
-		acpi_create_ssdt_generator(ssdt, NULL);
 
 		acpi_add_table(rsdp, ssdt);
 
@@ -1638,9 +1686,6 @@ static unsigned long write_acpi_tables(const unsigned long start)
 	if (slic_file) {
 		memcpy(oem_id, slic_file->oem_id, 6);
 		memcpy(oem_table_id, slic_file->oem_table_id, 8);
-	} else {
-		memcpy(oem_id, OEM_ID, 6);
-		memcpy(oem_table_id, ACPI_TABLE_CREATOR, 8);
 	}
 
 	printk(BIOS_INFO, "ACPI: Writing ACPI tables at %lx.\n", start);
@@ -1748,6 +1793,39 @@ void acpi_allocate_write_tables(void)
 	printk(BIOS_DEBUG, "ACPI tables: %lu bytes.\n", acpi_end - acpi_start);
 	if (acpi_end > acpi_start + max_acpi_size)
 		die("ACPI tables overflowed and corrupted CBMEM! Increase config MAX_ACPI_TABLE_SIZE_KB!\n");
+}
+
+bool check_acpi_tables_write_limit(unsigned long current, size_t size)
+{
+	static unsigned long acpi_buffer_start = 0;
+	static unsigned long acpi_buffer_limit = 0;
+	static bool limit_initialized = false;
+
+	if (!limit_initialized) {
+		const struct cbmem_entry *ce = cbmem_entry_find(CBMEM_ID_ACPI);
+		if (ce) {
+			acpi_buffer_start = (unsigned long)cbmem_entry_start(ce);
+			acpi_buffer_limit = acpi_buffer_start + cbmem_entry_size(ce);
+			limit_initialized = true;
+		} else {
+			printk(BIOS_ERR, "ACPI buffer not yet allocated, write blocked\n");
+			return false;
+		}
+	}
+
+	if (current < acpi_buffer_start || current >= acpi_buffer_limit) {
+		printk(BIOS_ERR, "Detected write attempt @ %#lx outside the ACPI buffer"
+		       " (start %#lx, limit %#lx)\n",
+		       current, acpi_buffer_start, acpi_buffer_limit);
+		return false;
+	}
+
+	if (size > (acpi_buffer_limit - current)) {
+		printk(BIOS_ERR, "ACPI buffer overflow detected (limit %#lx,"
+		       " needed %#zx at %#lx)\n", acpi_buffer_limit, size, current);
+		return false;
+	}
+	return true;
 }
 
 static acpi_rsdp_t *valid_rsdp(acpi_rsdp_t *rsdp)
@@ -1904,6 +1982,8 @@ int get_acpi_table_revision(enum acpi_tables table)
 		return 4;
 	case GTDT:
 		return 3;
+	case PCCT: /* ACPI 6.2 */
+		return 2;
 	case PPTT: /* ACPI 6.4 */
 		return 3;
 	case IORT: /* IO Remapping Table E.e */

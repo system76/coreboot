@@ -246,7 +246,7 @@ static const struct pad_config gpio_table[] = {
 	/* F16 : GSXCLK ==> GSPI_PCH_CS_FPMCU_R_L */
 	PAD_CFG_NF_LOCK(GPP_F16, NONE, NF4, LOCK_CONFIG),
 	/* F17 : THC1_SPI2_RST# ==> EC_PCH_INT_ODL */
-	PAD_CFG_GPI_APIC_LOCK(GPP_F17, NONE, LEVEL, INVERT, LOCK_CONFIG),
+	PAD_CFG_GPI_IRQ_WAKE_LOCK(GPP_F17, NONE, LEVEL, INVERT, LOCK_CONFIG),
 	/* F18 : THC1_SPI2_INT# ==> EC_IN_RW_OD */
 	PAD_CFG_GPI_LOCK(GPP_F18, NONE, LOCK_CONFIG),
 	/* F19 : SRCCLKREQ6# ==> M2_SSD_PLN_L */
@@ -382,7 +382,7 @@ static const struct pad_config gpio_table[] = {
 	PAD_NC(GPP_VGPIO_21, NONE),
 
 	/* Put option BT_I2S and SoC SSP2 pins in NC mode, ensure that
-	 * all the relevant VGPIOs were able to be overritten via
+	 * all the relevant VGPIOs were able to be overwritten via
 	 *  override_gpio_table of each variant of gpio.c
 	 */
 	/* BT_I2S_BCLK */

@@ -10,11 +10,10 @@ chip soc/intel/alderlake
 
 	# FSP configuration
 
-	# Sagv Configuration
-	register "sagv" = "SaGv_Enabled"
-
-	# Enable DPTF
-	register "dptf_enable" = "true"
+	# Disable EIST, S0ix and SaGV to ensure real-time performance
+	register "eist_enable" = "false"
+	register "s0ix_enable" = "false"
+	register "sagv" = "SaGv_Disabled"
 
 	register "usb2_ports[0]" = "USB2_PORT_MID(OC3)"		# Type-C Port1
 	register "usb2_ports[1]" = "USB2_PORT_MID(OC3)"		# Type-C Port2
@@ -30,17 +29,6 @@ chip soc/intel/alderlake
 	register "usb3_ports[1]" = "USB3_PORT_DEFAULT(OC1)"	# USB3/2 Type A port2
 	register "usb3_ports[2]" = "USB3_PORT_DEFAULT(OC1)"	# USB3/2 Type A port3
 	register "usb3_ports[3]" = "USB3_PORT_DEFAULT(OC_SKIP)"	# M.2 WWAN
-
-	# Enable EDP in PortA
-	register "ddi_portA_config" = "1"
-	# Enable HDMI in Port B
-	register "ddi_ports_config" = "{
-		[DDI_PORT_B] = DDI_ENABLE_HPD | DDI_ENABLE_DDC,
-	}"
-
-	# TCSS USB3
-	register "tcss_ports[1]" = "TCSS_PORT_CC1(OC_SKIP)"
-	register "typec_aux_bias_pads[1]" = "{.pad_auxp_dc = GPP_E20, .pad_auxn_dc = GPP_E21}"
 
 	register "serial_io_i2c_mode" = "{
 		[PchSerialIoIndexI2C0] = PchSerialIoPci,
@@ -64,20 +52,15 @@ chip soc/intel/alderlake
 		[PchSerialIoIndexUART2] = PchSerialIoDisabled,
 	}"
 
-	# Configure external V1P05/Vnn/VnnSx Rails
-	register "ext_fivr_settings" = "{
-		.configure_ext_fivr = 1,
-		.v1p05_enable_bitmap = FIVR_ENABLE_ALL_SX & ~FIVR_ENABLE_S0,
-		.vnn_enable_bitmap = FIVR_ENABLE_ALL_SX,
-		.vnn_sx_enable_bitmap = FIVR_ENABLE_ALL_SX,
-		.v1p05_supported_voltage_bitmap = FIVR_VOLTAGE_NORMAL,
-		.vnn_supported_voltage_bitmap = FIVR_VOLTAGE_MIN_ACTIVE,
-		.v1p05_voltage_mv = 1050,
-		.vnn_voltage_mv = 780,
-		.vnn_sx_voltage_mv = 1050,
-		.v1p05_icc_max_ma = 500,
-		.vnn_icc_max_ma = 500,
+	# Configure power limits
+	register "power_limits_config[ASL_041_9W_CORE]" = "{
+		.tdp_pl1_override = 12,
+		.tdp_pl2_override = 18,
+		.tdp_pl4 = 25,
 	}"
+
+	# Disable CState demotion in favour of realtime behaviour
+	register "disable_package_c_state_demotion" = "true"
 
 	# Configure PCIe clocks as free running
 	register "pcie_clk_config_flag[0]" = "PCIE_CLK_FREE_RUNNING"
@@ -87,120 +70,8 @@ chip soc/intel/alderlake
 	register "pcie_clk_config_flag[4]" = "PCIE_CLK_FREE_RUNNING"
 
 	device domain 0 on
-		device ref igpu on end
-		device ref dtt on
-			chip drivers/intel/dptf
-
-				## sensor information
-				register "options.tsr[0].desc" = ""Ambient""
-				register "options.tsr[1].desc" = ""Battery""
-				register "options.tsr[2].desc" = ""DDR""
-				register "options.tsr[3].desc" = ""Skin""
-				register "options.tsr[4].desc" = ""VR""
-
-				## Active Policy
-				# TODO: below values are initial reference values only
-				register "policies.active" = "{
-					[0] = {
-							.target = DPTF_CPU,
-							.thresholds = {
-								TEMP_PCT(95, 90),
-								TEMP_PCT(90, 80),
-							}
-						},
-					[1] = {
-							.target = DPTF_TEMP_SENSOR_0,
-							.thresholds = {
-								TEMP_PCT(80, 90),
-								TEMP_PCT(70, 80),
-							}
-						}
-				}"
-
-				## Passive Policy
-				# TODO: below values are initial reference values only
-				register "policies.passive" = "{
-					[0] = DPTF_PASSIVE(CPU,		CPU,	       95, 10000),
-					[1] = DPTF_PASSIVE(CPU,		TEMP_SENSOR_0, 85, 50000),
-					[2] = DPTF_PASSIVE(CHARGER,	TEMP_SENSOR_1, 85, 50000),
-					[3] = DPTF_PASSIVE(CPU,		TEMP_SENSOR_2, 85, 50000),
-					[4] = DPTF_PASSIVE(CPU,		TEMP_SENSOR_3, 85, 50000),
-					[5] = DPTF_PASSIVE(CPU,		TEMP_SENSOR_4, 85, 50000),
-				}"
-
-				## Critical Policy
-				# TODO: below values are initial reference values only
-				register "policies.critical" = "{
-					[0] = DPTF_CRITICAL(CPU,	  105, SHUTDOWN),
-					[1] = DPTF_CRITICAL(TEMP_SENSOR_0, 95, SHUTDOWN),
-					[2] = DPTF_CRITICAL(TEMP_SENSOR_1, 95, SHUTDOWN),
-					[3] = DPTF_CRITICAL(TEMP_SENSOR_2, 95, SHUTDOWN),
-					[4] = DPTF_CRITICAL(TEMP_SENSOR_3, 95, SHUTDOWN),
-					[5] = DPTF_CRITICAL(TEMP_SENSOR_4, 95, SHUTDOWN),
-				}"
-
-				## Power Limits Control
-				register "controls.power_limits" = "{
-					.pl1 = {
-							.min_power = 3000,
-							.max_power = 15000,
-							.time_window_min = 28 * MSECS_PER_SEC,
-							.time_window_max = 32 * MSECS_PER_SEC,
-							.granularity = 200,
-					},
-					.pl2 = {
-							.min_power = 25000,
-							.max_power = 35000,
-							.time_window_min = 28 * MSECS_PER_SEC,
-							.time_window_max = 32 * MSECS_PER_SEC,
-							.granularity = 1000,
-					}
-				}"
-
-				## Charger Performance Control (Control, mA)
-				register "controls.charger_perf" = "{
-					[0] = { 255, 3000 },
-					[1] = {  24, 1500 },
-					[2] = {  16, 1000 },
-					[3] = {   8,  500 }
-				}"
-
-				## Fan Performance Control (Percent, Speed, Noise, Power)
-				register "controls.fan_perf" = "{
-					[0] = {  90, 6700, 220, 2200, },
-					[1] = {  80, 5800, 180, 1800, },
-					[2] = {  70, 5000, 145, 1450, },
-					[3] = {  60, 4900, 115, 1150, },
-					[4] = {  50, 3838,  90,  900, },
-					[5] = {  40, 2904,  55,  550, },
-					[6] = {  30, 2337,  30,  300, },
-					[7] = {  20, 1608,  15,  150, },
-					[8] = {  10,  800,  10,  100, },
-					[9] = {   0,    0,   0,   50, }
-				}"
-
-				## Fan options
-				register "options.fan.fine_grained_control" = "true"
-				register "options.fan.step_size" = "2"
-
-				device generic 0 alias dptf_policy on end
-			end
-		end
-		device ref crashlog off end
-		device ref tcss_xhci on end
-		device ref xhci on
-			chip drivers/usb/acpi
-				register "desc" = ""Root Hub""
-				register "type" = "UPC_TYPE_HUB"
-				device ref xhci_root_hub on
-					chip drivers/usb/acpi
-						register "desc" = ""Bluetooth""
-						register "type" = "UPC_TYPE_INTERNAL"
-						device ref usb2_port10 on end
-					end
-				end
-			end
-		end
+		device ref igpu off end
+		device ref xhci on end
 		device ref i2c0 on end
 		device ref heci1 on end
 		device ref pcie_rp1 on
@@ -235,7 +106,5 @@ chip soc/intel/alderlake
 		end
 		device ref uart0 on end
 		device ref uart1 on end
-		device ref p2sb on end
-		device ref smbus on end
 	end
 end

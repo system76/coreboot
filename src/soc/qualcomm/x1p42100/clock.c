@@ -317,6 +317,14 @@ static u32 *mdss_cbcr[MDSS_CLK_COUNT] = {
 	[DISP_CC_MDSS_DPTX3_LINK_CBCR] = &disp_cc->mdss_dptx3_link_cbcr,
 	[DISP_CC_MDSS_DPTX3_AUX_CBCR] = &disp_cc->mdss_dptx3_aux_cbcr,
 	[DISP_CC_MDSS_DPTX3_LINK_INTF_CBCR] = &disp_cc->mdss_dptx3_link_intf_cbcr,
+	[DISP_CC_MDSS_ESC0_CBCR]       = &disp_cc->mdss_esc0_cbcr,
+	[DISP_CC_MDSS_ESC1_CBCR]       = &disp_cc->mdss_esc1_cbcr,
+	[DISP_CC_MDSS_PCLK0_CBCR]      = &disp_cc->mdss_pclk0_cbcr,
+	[DISP_CC_MDSS_PCLK1_CBCR]      = &disp_cc->mdss_pclk1_cbcr,
+	[DISP_CC_MDSS_BYTE0_CBCR]      = &disp_cc->mdss_byte0_cbcr,
+	[DISP_CC_MDSS_BYTE0_INTF_CBCR] = &disp_cc->mdss_byte0_intf_cbcr,
+	[DISP_CC_MDSS_BYTE1_CBCR]      = &disp_cc->mdss_byte1_cbcr,
+	[DISP_CC_MDSS_BYTE1_INTF_CBCR] = &disp_cc->mdss_byte1_intf_cbcr,
 };
 
 static struct clock_freq_config pcie_core_cfg[] = {
@@ -402,53 +410,23 @@ void clock_enable_qup(int qup)
 		clock_enable_vote(cbcr, clk_br_en_ptr, clk_en_off);
 }
 
-/* Clock Root clock Generator with DFS Operations */
-void clock_configure_dfsr_table_x1p42100(int qup, struct clock_freq_config *clk_cfg,
-	uint32_t num_perfs)
+struct clock_rcg_dfsr *clock_get_qup_dfsr(int qup)
 {
-	unsigned int idx;
 	int s = get_qup_se_index(qup);
-	uint32_t reg_val;
-	struct clock_rcg_dfsr *dfsr_clk;
 
 	/* Validate s value is within bounds */
-	if (s > 7) {
+	if (s < 0 || s > 7) {
 		printk(BIOS_ERR, "Invalid QUP index: s=%d\n", s);
-		return;
+		return NULL;
 	}
 
 	/* Get DFSR clock pointer - cast based on SE type
 	 * (s2, s3 are qupv3_clock_v2, others are qupv3_clock)
 	 */
 	if (s == 2 || s == 3)
-		dfsr_clk = &((struct qupv3_clock_v2 *)get_qup_se_clk(qup, s))->dfsr_clk;
-	else
-		dfsr_clk = &((struct qupv3_clock *)get_qup_se_clk(qup, s))->dfsr_clk;
+		return &((struct qupv3_clock_v2 *)get_qup_se_clk(qup, s))->dfsr_clk;
 
-	clrsetbits32(&dfsr_clk->cmd_dfsr,
-			BIT(CLK_CTL_CMD_RCG_SW_CTL_SHFT),
-			BIT(CLK_CTL_CMD_DFSR_SHFT));
-
-	for (idx = 0; idx < num_perfs; idx++) {
-		reg_val = (clk_cfg[idx].src << CLK_CTL_CFG_SRC_SEL_SHFT) |
-			(clk_cfg[idx].div << CLK_CTL_CFG_SRC_DIV_SHFT);
-
-		write32(&dfsr_clk->perf_dfsr[idx], reg_val);
-
-		if (clk_cfg[idx].m == 0)
-			continue;
-
-		setbits32(&dfsr_clk->perf_dfsr[idx], RCG_MODE_DUAL_EDGE << CLK_CTL_CFG_MODE_SHFT);
-
-		reg_val = clk_cfg[idx].m & CLK_CTL_RCG_MND_BMSK;
-		write32(&dfsr_clk->perf_m_dfsr[idx], reg_val);
-
-		reg_val = ~(clk_cfg[idx].n - clk_cfg[idx].m) & CLK_CTL_RCG_MND_BMSK;
-		write32(&dfsr_clk->perf_n_dfsr[idx], reg_val);
-
-		reg_val = ~(clk_cfg[idx].d_2) & CLK_CTL_RCG_MND_BMSK;
-		write32(&dfsr_clk->perf_d_dfsr[idx], reg_val);
-	}
+	return &((struct qupv3_clock *)get_qup_se_clk(qup, s))->dfsr_clk;
 }
 
 void clock_configure_dfsr(int qup)
@@ -457,7 +435,7 @@ void clock_configure_dfsr(int qup)
 	uint32_t qupv3_cfg_size = (s < 4) ? (ARRAY_SIZE(qupv3_wrap_cfg) - 1) :
 				ARRAY_SIZE(qupv3_wrap_cfg);
 
-	clock_configure_dfsr_table_x1p42100(qup, qupv3_wrap_cfg, qupv3_cfg_size);
+	clock_configure_dfsr_table(qup, qupv3_wrap_cfg, qupv3_cfg_size);
 }
 static enum cb_err clock_configure_gpll0(void)
 {
@@ -531,6 +509,19 @@ enum cb_err clock_enable_disp_gdsc(enum clk_disp_gdsc gdsc_type)
 		return CB_ERR;
 
 	return enable_and_poll_gdsc_status(disp_gdsc[gdsc_type]);
+}
+
+enum cb_err clock_disable_disp_gdsc(enum clk_disp_gdsc gdsc_type)
+{
+	uint32_t *gdscr;
+
+	if (gdsc_type >= MAX_DISP_GDSC)
+		return CB_ERR;
+
+	gdscr = disp_gdsc[gdsc_type];
+	/* Set SW_COLLAPSE=1 to power down GDSC */
+	setbits32(gdscr, BIT(0));
+	return CB_SUCCESS;
 }
 
 enum cb_err usb_clock_enable(enum clk_usb clk_type)
@@ -688,6 +679,14 @@ enum cb_err mdss_clock_enable(enum clk_mdss clk_type)
 
 	/* Enable clock */
 	return clock_enable(mdss_cbcr[clk_type]);
+}
+
+enum cb_err mdss_clock_disable(enum clk_mdss clk_type)
+{
+	if (clk_type >= MDSS_CLK_COUNT)
+		return CB_ERR;
+
+	return clock_disable(mdss_cbcr[clk_type]);
 }
 
 void enable_disp_clock_tcsr(void)

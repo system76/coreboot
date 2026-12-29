@@ -263,7 +263,7 @@ config EC_GOOGLE_CHROMEEC_READ_BATTERY_LONG_STRING
 config EC_GOOGLE_CHROMEEC_NEEDS_BATTERY_WORKAROUND
 	bool
 	help
-	  Enable the ACPI "full battery" workaround (BFWK) for remaining capacity.
+	  Enable the ACPI "full battery" workaround for remaining capacity.
 	  When enabled, remaining charge near full is reported as full capacity to
 	  hide 93-100% charge-discharge cycles and to handle batteries that don't report
 	  full capacity timely.
@@ -306,6 +306,12 @@ config EC_GOOGLE_CHROMEEC_LED_CONTROL
 	help
 	  Enable manual AP control over ChromeEC LEDs/lightbars to ensure
 	  visual continuity with AP-side boot animations.
+
+config EC_GOOGLE_CHROMEEC_KEYBOARD_BACKLIGHT
+	def_bool n
+	help
+	  Include the Chrome EC keyboard backlight ACPI device (GOOG0002).
+	  Boards with an EC-driven keyboard backlight should select this.
 
 config EC_CHROMEEC_USE_VENDOR_TABLET_CONTROLS
 	bool "Include vendor tablet mode controls (VBTN/VGBI) in ACPI"

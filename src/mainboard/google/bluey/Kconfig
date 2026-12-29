@@ -14,12 +14,13 @@ config BOARD_GOOGLE_BLUEY_COMMON
 config BOARD_GOOGLE_BASEBOARD_BLUEY
 	def_bool n
 	select BOARD_GOOGLE_BLUEY_COMMON
+	select FW_CONFIG
+	select FW_CONFIG_MAINBOARD_OVERRIDE
 
 config BOARD_GOOGLE_MODEL_BLUEY
 	def_bool n
 	select BOARD_GOOGLE_BASEBOARD_BLUEY
 	select BOARD_ROMSIZE_KB_65536
-	select FW_CONFIG
 	select MAINBOARD_HAS_FINGERPRINT_VIA_USB
 	select MISSING_BOARD_RESET
 	select SOC_QUALCOMM_CDT
@@ -74,6 +75,7 @@ config BOARD_GOOGLE_QUARTZ
 	select SOC_QUALCOMM_HAMOA
 	select MAINBOARD_HAS_PS8820_RETIMER
 	select MAINBOARD_NO_USB_A_PORT
+	select MAINBOARD_PARALLEL_CHARGING_ACTIVE_LOW
 	select MAINBOARD_SUPPORTS_PARALLEL_CHARGING
 
 config BOARD_GOOGLE_MODEL_MICA
@@ -97,12 +99,20 @@ config BOARD_GOOGLE_MODEL_MERU
 	select BOARD_ROMSIZE_KB_32768
 	select EC_GOOGLE_CHROMEEC_BATTERY_SOC_DYNAMIC
 	select EC_GOOGLE_CHROMEEC_LED_CONTROL
+	select EC_GOOGLE_CHROMEEC_FW_CONFIG_FROM_UFSC
+	select FW_CONFIG_SOURCE_CHROMEEC_CBI
+	select MAINBOARD_HAS_BACKLIGHT_LDO
+	select MAINBOARD_HAS_BACKLIGHT_PWM
 	select MAINBOARD_HAS_CHROME_EC
 	select MAINBOARD_HAS_FINGERPRINT_VIA_USB
 	select MAINBOARD_HAS_GOOGLE_TPM
+	select MAINBOARD_HAS_LCD_VOLTAGE_VIA_I2C
+	select MAINBOARD_HAS_MIPI_DSI
+	select MAINBOARD_HAS_SINGLE_USB_C_PORT
 	select MAINBOARD_HAS_UFS
 	select MAINBOARD_RAMDUMP_LED_NOTIFICATION
-	select SPI_FREQ_75MHZ
+	select MIPI_PANEL_TIANMA_ILITEK79900A
+	select SPI_FREQ_100MHZ
 
 config BOARD_GOOGLE_MODEL_PIC
 	def_bool n
@@ -114,8 +124,11 @@ config BOARD_GOOGLE_MODEL_PIC
 	select MAINBOARD_HAS_CHROME_EC
 	select MAINBOARD_HAS_FINGERPRINT_VIA_USB
 	select MAINBOARD_HAS_GOOGLE_TPM
+	select MAINBOARD_HAS_MIPI_DSI
 	select MAINBOARD_RAMDUMP_LED_NOTIFICATION
-	select SPI_FREQ_75MHZ
+	select MAINBOARD_SUPPORTS_PARALLEL_CHARGING
+	select MIPI_PANEL_BOE_NS130070_M00
+	select SPI_FREQ_100MHZ
 
 config BOARD_GOOGLE_MODEL_ANNITE
 	def_bool n
@@ -137,12 +150,16 @@ config BOARD_GOOGLE_MODEL_ANETO
 	select BOARD_ROMSIZE_KB_32768
 	select EC_GOOGLE_CHROMEEC_LED_CONTROL
 	select EC_GOOGLE_CHROMEEC_BATTERY_SOC_DYNAMIC
+	select EC_GOOGLE_CHROMEEC_FW_CONFIG_FROM_UFSC
+	select FW_CONFIG_SOURCE_CHROMEEC_CBI
+	select MAINBOARD_HAS_BACKLIGHT_PWM
 	select MAINBOARD_HAS_CAMERA_VIA_USB
 	select MAINBOARD_HAS_CHROME_EC
 	select MAINBOARD_HAS_FINGERPRINT_VIA_USB
 	select MAINBOARD_HAS_GOOGLE_TPM
 	select MAINBOARD_HAS_UFS
 	select MAINBOARD_RAMDUMP_LED_NOTIFICATION
+	select MAINBOARD_SUPPORTS_PARALLEL_CHARGING
 	select SPI_FREQ_100MHZ
 
 config BOARD_GOOGLE_MICA
@@ -163,6 +180,7 @@ config BOARD_GOOGLE_ANNITE
 
 config BOARD_GOOGLE_MERU
 	select BOARD_GOOGLE_MODEL_MERU
+	select DAM_SINK_SENSOR_Z1_OPTIMIZATION
 	select DAP_USE_SMB1
 	select HAVE_DEBUG_ACCESS_PORT_SOURCE_SINK
 	select MAINBOARD_HAS_PS8820_RETIMER
@@ -170,6 +188,14 @@ config BOARD_GOOGLE_MERU
 	select SOC_QUALCOMM_X1P42100
 
 config BOARD_GOOGLE_PIC
+	select BOARD_GOOGLE_MODEL_PIC
+	select DAP_USE_SMB1
+	select HAVE_DEBUG_ACCESS_PORT_SOURCE_SINK
+	select MAINBOARD_HAS_PS8820_RETIMER
+	select MAINBOARD_NO_USB_A_PORT
+	select SOC_QUALCOMM_X1P42100
+
+config BOARD_GOOGLE_PICS
 	select BOARD_GOOGLE_MODEL_PIC
 	select DAP_USE_SMB1
 	select HAVE_DEBUG_ACCESS_PORT_SOURCE_SINK
@@ -209,6 +235,12 @@ config MAINBOARD_HAS_FINGERPRINT
 	help
 	  Enable this option if your mainboard is equipped with an onboard
 	  fingerprint reader. This could be connected via SPI or USB.
+
+config MAINBOARD_HAS_LCD_VOLTAGE_VIA_I2C
+	bool
+	default n
+	help
+	  Enable this option if your mainboard has LCD voltage controller over I2C Bus.
 
 config MAINBOARD_HAS_SD_CONTROLLER
 	bool
@@ -256,6 +288,13 @@ config MAINBOARD_SUPPORTS_PARALLEL_CHARGING
 	default n
 	help
 	  Enable this option if your mainboard supports parallel charging.
+
+config MAINBOARD_PARALLEL_CHARGING_ACTIVE_LOW
+	bool
+	depends on MAINBOARD_SUPPORTS_PARALLEL_CHARGING
+	default n
+	help
+	  Enable this option if the parallel charging load switch enable is active-low.
 
 config HAVE_DEBUG_ACCESS_PORT_SOURCE_SINK
 	bool
@@ -312,12 +351,27 @@ config MAINBOARD_HAS_CHROME_EC
 	help
 	  Enable this option if your mainboard is equipped with Chrome EC.
 
+config MAINBOARD_HAS_BACKLIGHT_LDO
+	bool
+	default n
+	help
+	  Enable this option if your mainboard requires the PMIC L13B
+	  (ldob13) 3.072V VRM LDO rail to be enabled/disabled with the
+	  display backlight.
+
 config MAINBOARD_HAS_BACKLIGHT_PWM
 	bool
 	default n
 	help
 	  Enable this option if your mainboard has PWM control for display
 	  backlight.
+
+config MAINBOARD_HAS_MIPI_DSI
+	bool
+	default n
+	help
+	  Enable this option if your mainboard display is connected via
+	  the MIPI DSI interface.
 
 config MAINBOARD_HAS_CAMERA_VIA_USB
 	bool
@@ -332,6 +386,21 @@ config VBOOT
 	select VBOOT_MOCK_SECDATA if BOARD_GOOGLE_MODEL_BLUEY
 	select VBOOT_NO_BOARD_SUPPORT if BOARD_GOOGLE_MODEL_BLUEY
 	select VBOOT_VBNV_FLASH
+
+config MAINBOARD_HAS_SINGLE_USB_C_PORT
+	bool
+	default n
+	help
+	  Select this if the mainboard is populated with only a single SMB
+	  charger IC (SMB1).
+
+config MAINBOARD_SMB_COUNT
+	int
+	range 1 2
+	default 1 if MAINBOARD_HAS_SINGLE_USB_C_PORT
+	default 2
+	help
+	  Number of SMB charger ICs populated on the mainboard.
 
 ##########################################################
 #### Update below when adding a new derivative board. ####
@@ -378,6 +447,30 @@ config EC_GOOGLE_CHROMEEC_SPI_BUS
 	default 0xd if BOARD_GOOGLE_MODEL_ANETO
 	default 0xb
 
+config MAINBOARD_GPIO_PIN_FOR_CAM_RESET
+	int
+	default 7 if BOARD_GOOGLE_MODEL_ANETO
+	default 10
+	help
+	  This option specifies the GPIO pin number on the mainboard that is
+	  used for camera reset pin.
+
+config MAINBOARD_GPIO_PIN_FOR_FP_RESET
+	int
+	default 10 if BOARD_GOOGLE_MODEL_ANETO
+	default 25
+	help
+	  This option specifies the GPIO pin number on the mainboard that is
+	  used for fingerprint reset pin.
+
+config MAINBOARD_GPIO_PIN_FOR_FP_POWER
+	int
+	default 218 if BOARD_GOOGLE_MODEL_MERU
+	default 22
+	help
+	  This option specifies the GPIO pin number on the mainboard that is
+	  used for enabling power to the fingerprint sensor.
+
 config MAINBOARD_GPIO_PIN_FOR_TOUCHPAD_POWER
 	int
 	default 36 if BOARD_GOOGLE_MODEL_QUARTZ
@@ -406,6 +499,7 @@ config MAINBOARD_GPIO_PIN_FOR_TOUCHSCREEN_POWER
 	int
 	default 88 if BOARD_GOOGLE_MODEL_MICA
 	default 88 if BOARD_GOOGLE_MODEL_ANNITE
+	default 88 if BOARD_GOOGLE_MODEL_MERU
 	default 88 if BOARD_GOOGLE_MODEL_PIC
 	default 88 if BOARD_GOOGLE_MODEL_ANETO
 	default 0
@@ -413,6 +507,53 @@ config MAINBOARD_GPIO_PIN_FOR_TOUCHSCREEN_POWER
 	  The GPIO pin number used to enable/disable power to the
 	  touchscreen controller. This varies by board revision.
 	  Set to 0x0 if power is hardwired.
+
+config MAINBOARD_GPIO_PIN_FOR_TOUCHSCREEN_RESET
+	int
+	default 48 if BOARD_GOOGLE_MODEL_MERU
+	default 0
+	help
+	  This option specifies the GPIO pin number on the mainboard used for
+	  the touchscreen reset pin when sequenced with panel power-on.
+	  Set to 0 if unused.
+
+config MAINBOARD_GPIO_PIN_FOR_PANEL_BIAS
+	int
+	default 217 if BOARD_GOOGLE_MODEL_MERU
+	default 0
+	help
+	  This option specifies the GPIO pin number on the mainboard used to
+	  enable the I2C-controlled LCD panel bias regulator. Set to 0 if
+	  unused.
+
+config MAINBOARD_GPIO_PIN_FOR_PANEL_AUX_POWER
+	int
+	default 114 if BOARD_GOOGLE_MODEL_MERU
+	default 0
+	help
+	  This option specifies an auxiliary GPIO pin number on the mainboard
+	  used to enable secondary panel power rails. Set to 0 if unused.
+
+config MAINBOARD_GPIO_PIN_FOR_PANEL_RESET
+	int
+	default 26 if BOARD_GOOGLE_MODEL_MERU
+	default 26 if BOARD_GOOGLE_MODEL_PIC
+	default 114
+	help
+	  This option specifies the GPIO pin number on the mainboard that is
+	  used for the MIPI DSI panel reset pin.
+
+config MAINBOARD_PANEL_ORIENTATION
+	int
+	range 0 3
+	default 2 if BOARD_GOOGLE_MODEL_MERU
+	default 0
+	help
+	  Display panel orientation matching enum lb_fb_orientation:
+	    0 = LB_FB_ORIENTATION_NORMAL
+	    1 = LB_FB_ORIENTATION_BOTTOM_UP
+	    2 = LB_FB_ORIENTATION_LEFT_UP
+	    3 = LB_FB_ORIENTATION_RIGHT_UP
 
 config MAINBOARD_RAMDUMP_LED_NOTIFICATION
 	bool
@@ -447,6 +588,9 @@ config BATTERY_TRICKLE_VOLTAGE_MV
 	default 4200 if BOARD_GOOGLE_MODEL_QUENBI
 	default 6400 if BOARD_GOOGLE_MODEL_QUARTZ
 	default 9600 if BOARD_GOOGLE_MODEL_MICA
+	default 6400 if BOARD_GOOGLE_MODEL_PIC
+	default 9600 if BOARD_GOOGLE_MODEL_ANETO
+	default 6400 if BOARD_GOOGLE_MODEL_MERU
 	default 6300
 	help
 	  Battery voltage threshold in millivolts (mV) below which firmware

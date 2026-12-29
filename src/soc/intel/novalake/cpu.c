@@ -214,8 +214,8 @@ static const struct mp_ops mp_ops = {
 
 void mp_init_cpus(struct bus *cpu_bus)
 {
-	if (mp_init_with_smm(cpu_bus, &mp_ops))
-		printk(BIOS_ERR, "MP initialization failure.\n");
+	if (mp_init_with_smm(cpu_bus, &mp_ops) != CB_SUCCESS)
+		die_with_post_code(POSTCODE_HW_INIT_FAILURE, "mp_init_with_smm failed!\n");
 
 	/* Thermal throttle activation offset */
 	configure_tcc_thermal_target();
@@ -225,6 +225,10 @@ int soc_skip_ucode_update(u32 current_patch_id, u32 new_patch_id)
 {
 	if (!CONFIG(CHROMEOS))
 		return 0;
+
+	if (current_patch_id == new_patch_id)
+		return 1;
+
 	/*
 	 * Locked RO Descriptor Implications:
 	 *

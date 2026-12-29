@@ -94,6 +94,22 @@ static void write_mem_chip_information(struct qclib_cb_if_table_entry *te)
 		return;
 	}
 
+	/*
+	 * Bug: b/590800813
+	 * Workaround for QcLib under-reporting num_entries (e.g., 8 instead of 16).
+	 * Derive the slot count dynamically from te->size; process_mem_chip_information()
+	 * will subsequently filter out any unpopulated MEM_CHIP_UNDEFINED entries.
+	 */
+	if (CONFIG(QC_MEMCHIP_CALCULATE_ENTRIES_DYNAMICALLY)) {
+		size_t num_entries =
+			(te->size - sizeof(struct mem_chip_info)) / sizeof(info->entries[0]);
+		if (info->num_entries != num_entries)
+			printk(BIOS_WARNING,
+			       "WA: Overriding mem_chip_info num_entries from %u to %zu\n",
+			       info->num_entries, num_entries);
+		info->num_entries = num_entries;
+	}
+
 	if (te->size < mem_chip_info_size(info->num_entries)) {
 		printk(BIOS_WARNING, "mem_chip_info buffer (%x) too small for %u entries (%zu)\n",
 		       te->size, info->num_entries, mem_chip_info_size(info->num_entries));
@@ -165,6 +181,14 @@ static inline void init_qclib_cb_if_table(struct qclib_cb_if_table *tbl)
 	tbl->reserved = 0;
 }
 
+__weak bool qclib_do_load_soccp_fw(void)
+{
+	if (!CONFIG(QC_SOCCP_ENABLE))
+		return false;
+
+	return true;
+}
+
 const char *qclib_file_default(enum qclib_cbfs_file file)
 {
 	switch (file) {
@@ -192,6 +216,12 @@ const char *qclib_file_default(enum qclib_cbfs_file file)
 		return CONFIG_CBFS_PREFIX "/apdp_meta";
 	case QCLIB_CBFS_RAMDUMP_META:
 		return CONFIG_CBFS_PREFIX "/ramdump_meta";
+	case QCLIB_CBFS_HYP_AC_META:
+		return CONFIG_CBFS_PREFIX "/hyp_ac_meta";
+	case QCLIB_CBFS_SOCCP_META:
+		return CONFIG_CBFS_PREFIX "/soccp_meta";
+	case QCLIB_CBFS_SOCCP_DTB_META:
+		return CONFIG_CBFS_PREFIX "/soccp_dtb_meta";
 	default:
 		die("unknown QcLib file %d", file);
 	}
@@ -442,15 +472,15 @@ void qclib_load_and_run(void)
 		qclib_add_if_table_entry(QCLIB_TE_PMIC_SETTINGS, _pmic, data_size, 0);
 	}
 
-	if (_delta_dcb) {
+	if (CONFIG(QC_DELTA_DCB_ENABLE)) {
 		/* Attempt to load DELTA_DCB Blob */
 		data_size = cbfs_load(qclib_file(QCLIB_CBFS_DELTA_DCB),
-				_delta_dcb, REGION_SIZE(delta_dcb));
+				_qc_blob_meta_1, REGION_SIZE(qc_blob_meta_1));
 		if (!data_size) {
 			printk(BIOS_ERR, "[%s] /delta_dcb failed\n", __func__);
 			goto fail;
 		}
-		qclib_add_if_table_entry(QCLIB_TE_DELTA_DCB_SETTINGS, _delta_dcb, data_size, 0);
+		qclib_add_if_table_entry(QCLIB_TE_DELTA_DCB_SETTINGS, _qc_blob_meta_1, data_size, 0);
 	}
 
 	if (CONFIG(QC_SDI_ENABLE) && (!CONFIG(VBOOT) ||
@@ -537,11 +567,6 @@ void qclib_rerun(void)
 	init_qclib_cb_if_table(&qclib_cb_if_table);
 
 	if(!qclib_check_dload_mode()){
-		struct prog aop_cfg_fw_prog = PROG_INIT(PROG_PAYLOAD, AOP_CBFS_NAME("aop_cfg"));
-
-		if (!selfload(&aop_cfg_fw_prog))
-			die("SOC image: AOP load failed");
-
 		/* Attempt to load aop_meta Blob (reuse the qc_blob_meta region). */
 		data_size = cbfs_load(qclib_file(QCLIB_CBFS_AOP_META),
 				_qc_blob_meta, REGION_SIZE(qc_blob_meta));
@@ -554,13 +579,48 @@ void qclib_rerun(void)
 
 		/* Attempt to load aop_devcfg_meta Blob. */
 		data_size = cbfs_load(qclib_file(QCLIB_CBFS_AOP_DEVCFG_META),
-				_aop_blob_meta, REGION_SIZE(aop_blob_meta));
+				_qc_blob_meta_1, REGION_SIZE(qc_blob_meta_1));
 		if (!data_size) {
 			printk(BIOS_ERR, "[%s] /aop_devcfg_meta failed\n", __func__);
 			goto fail;
 		}
 
-		qclib_add_if_table_entry(QCLIB_TE_AOP_DEVCFG_META_SETTINGS, _aop_blob_meta, data_size, 0);
+		qclib_add_if_table_entry(QCLIB_TE_AOP_DEVCFG_META_SETTINGS, _qc_blob_meta_1, data_size, 0);
+
+		if (CONFIG(QC_HYP_AC_CFG_PRERAM)) {
+			/* Attempt to load hyp_ac_meta Blob. */
+			data_size = cbfs_load(qclib_file(QCLIB_CBFS_HYP_AC_META),
+					_dram_hyp_ac_meta, REGION_SIZE(dram_hyp_ac_meta));
+			if (!data_size) {
+				printk(BIOS_ERR, "[%s] /dram_hyp_ac_meta failed\n", __func__);
+				goto fail;
+			}
+
+			qclib_add_if_table_entry(QCLIB_TE_HYP_AC_META_SETTINGS, _dram_hyp_ac_meta, data_size, 0);
+		}
+
+		if (CONFIG(QC_SOCCP_ENABLE) && qclib_do_load_soccp_fw()) {
+			/* Attempt to load soccp_meta Blob. */
+			data_size = cbfs_load(qclib_file(QCLIB_CBFS_SOCCP_META),
+					_dram_soccp_meta, REGION_SIZE(dram_soccp_meta));
+			if (!data_size) {
+				printk(BIOS_ERR, "[%s] //dram_soccp_meta failed\n", __func__);
+				goto fail;
+			}
+
+			qclib_add_if_table_entry(QCLIB_TE_SOCCP_META_SETTINGS, _dram_soccp_meta, data_size, 0);
+
+			/* Attempt to load soccp_dtb_meta Blob. */
+			data_size = cbfs_load(qclib_file(QCLIB_CBFS_SOCCP_DTB_META),
+					_dram_soccp_dtb_meta, REGION_SIZE(dram_soccp_dtb_meta));
+			if (!data_size) {
+				printk(BIOS_ERR, "[%s] /dram_soccp_dtb_meta failed\n", __func__);
+				goto fail;
+			}
+
+			qclib_add_if_table_entry(QCLIB_TE_SOCCP_DTB_META_SETTINGS, _dram_soccp_dtb_meta, data_size, 0);
+
+		}
 	}
 
 	if (CONFIG(QC_RAMDUMP_ENABLE) && qc_soc_debug_enabled() && qclib_check_dload_mode()) {

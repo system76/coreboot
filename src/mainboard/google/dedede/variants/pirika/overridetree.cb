@@ -154,7 +154,6 @@ chip soc/intel/jasperlake
 			end
 			chip drivers/i2c/hid
 				register "generic.hid" = ""SYNA0000""
-				register "generic.cid" = ""ACPI0C50""
 				register "generic.desc" = ""Synaptics Touchpad""
 				register "generic.irq" = "ACPI_IRQ_WAKE_LEVEL_LOW(GPP_B3_IRQ)"
 				register "generic.wake" = "GPE0_DW0_03"
@@ -248,6 +247,14 @@ chip soc/intel/jasperlake
 				register "sdb" =  "ACPI_GPIO_OUTPUT_ACTIVE_HIGH(GPP_D17)"
 				device generic 0 on
 					probe AUDIO_AMP RT1015P_AUTO
+				end
+			end
+			chip drivers/sof
+				register "spkr_tplg" = "rt5650_sp"
+				register "jack_tplg" = "rt5650_hp"
+				register "mic_tplg" = "_2ch_pdm0"
+				device generic 0 on
+					probe AUDIO_AMP ALC5650
 				end
 			end
 		end

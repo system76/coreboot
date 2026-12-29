@@ -121,12 +121,12 @@ static void write_psp_cmd_buffer_status(enum mbox_p2c_status status)
 
 static enum mbox_p2c_status check_psp_command(void)
 {
+	if (get_psp_cmd_buffer_length() > P2C_BUFFER_MAXSIZE - P2C_MBOX_BUFFER_OFFSET)
+		return MBOX_PSP_INVALID_PARAMETER;
+
 	if (rd_bios_mbox_checksum_en() &&
 	    calc_psp_buffer_checksum8() != rd_bios_mbox_checksum())
 		return MBOX_PSP_CRC_ERROR;
-
-	if (get_psp_cmd_buffer_length() > P2C_BUFFER_MAXSIZE - P2C_MBOX_BUFFER_OFFSET)
-		return MBOX_PSP_INVALID_PARAMETER;
 
 	return MBOX_PSP_SUCCESS;
 }
@@ -175,7 +175,7 @@ out:
 		wr_bios_mbox_checksum(calc_psp_buffer_checksum8());
 
 	if (status != MBOX_PSP_SUCCESS)
-		printk(BIOS_ERR, "PSP: SMI processing error. staus code %#x\n", status);
+		printk(BIOS_ERR, "PSP: SMI processing error. status code %#x\n", status);
 }
 
 /* TODO: check if all wbinvd() calls are necessary */

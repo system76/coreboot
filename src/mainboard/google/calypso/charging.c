@@ -1,14 +1,17 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 
 #include "board.h"
+#include "display.h"
 
 #include <bootmode.h>
 #include <delay.h>
 #include <ec/google/chromeec/ec.h>
 #include <reset.h>
 #include <soc/pmic_gpio.h>
+#include <soc/qclib_common.h>
 #include <soc/qcom_spmi.h>
 #include <soc/qcom_tsens.h>
+#include <soc/soccp.h>
 #include <timer.h>
 #include <types.h>
 
@@ -17,40 +20,25 @@
 #define SMB3_SLAVE_ID 0x0B
 
 #define SCHG_CHGR_MAX_FAST_CHARGE_CURRENT_CFG 0x2666
-#define SMB1_CHGR_MAX_FCC_CFG ((SMB1_SLAVE_ID << 16) | SCHG_CHGR_MAX_FAST_CHARGE_CURRENT_CFG)
-#define SMB2_CHGR_MAX_FCC_CFG ((SMB2_SLAVE_ID << 16) | SCHG_CHGR_MAX_FAST_CHARGE_CURRENT_CFG)
-#define SMB3_CHGR_MAX_FCC_CFG ((SMB3_SLAVE_ID << 16) | SCHG_CHGR_MAX_FAST_CHARGE_CURRENT_CFG)
 
 #define SCHG_CHGR_CHARGING_ENABLE_CMD 0x2642
 #define SCHG_TYPE_C_TYPE_C_DEBUG_ACCESS_SNK_CFG 0x2B4A
-#define SMB1_CHGR_CHRG_EN_CMD ((SMB1_SLAVE_ID << 16) | SCHG_CHGR_CHARGING_ENABLE_CMD)
-#define SMB2_CHGR_CHRG_EN_CMD ((SMB2_SLAVE_ID << 16) | SCHG_CHGR_CHARGING_ENABLE_CMD)
-#define SMB3_CHGR_CHRG_EN_CMD ((SMB3_SLAVE_ID << 16) | SCHG_CHGR_CHARGING_ENABLE_CMD)
 #define SMBx_SCHG_TYPE_C_TYPE_C_DEBUG_ACCESS_SNK_CFG(x) \
-(((x) << 16) | SCHG_TYPE_C_TYPE_C_DEBUG_ACCESS_SNK_CFG)
+SPMI_ADDR(x, SCHG_TYPE_C_TYPE_C_DEBUG_ACCESS_SNK_CFG)
 #define SCHG_TYPE_C_TYPE_C_DEBUG_ACCESS_SRC_CFG 0x2B4C
 #define SMBx_SCHG_TYPE_C_TYPE_C_DEBUG_ACCESS_SRC_CFG(x) \
-(((x) << 16) | SCHG_TYPE_C_TYPE_C_DEBUG_ACCESS_SRC_CFG)
+SPMI_ADDR(x, SCHG_TYPE_C_TYPE_C_DEBUG_ACCESS_SRC_CFG)
 #define SCHG_TYPE_C_SUSPEND_LEGACY_CHARGERS 0x2B90
 #define SMBx_SCHG_TYPE_C_SUSPEND_LEGACY_CHARGERS(x) \
-(((x) << 16) | SCHG_TYPE_C_SUSPEND_LEGACY_CHARGERS)
+SPMI_ADDR(x, SCHG_TYPE_C_SUSPEND_LEGACY_CHARGERS)
 
 #define SCHG_CHGR_PRE_CHARGE_CURRENT_CFG 0x2660
 #define PRE_CHARGE_CURRENT_250MA_STEP_50MA 0x5 /* 50mA * 5 */
-#define SMB1_CHGR_MAX_PRE_CHARGE_CFG ((SMB1_SLAVE_ID << 16) | SCHG_CHGR_PRE_CHARGE_CURRENT_CFG)
-#define SMB2_CHGR_MAX_PRE_CHARGE_CFG ((SMB2_SLAVE_ID << 16) | SCHG_CHGR_PRE_CHARGE_CURRENT_CFG)
-#define SMB3_CHGR_MAX_PRE_CHARGE_CFG ((SMB3_SLAVE_ID << 16) | SCHG_CHGR_PRE_CHARGE_CURRENT_CFG)
 
 #define SCHG_CHGR_STATUS_REG 0x2606
-#define SMB1_CHGR_STATUS_REG ((SMB1_SLAVE_ID << 16) | SCHG_CHGR_STATUS_REG)
-#define SMB2_CHGR_STATUS_REG ((SMB2_SLAVE_ID << 16) | SCHG_CHGR_STATUS_REG)
-#define SMB3_CHGR_STATUS_REG ((SMB3_SLAVE_ID << 16) | SCHG_CHGR_STATUS_REG)
 #define CHGR_STATUS_MASK 0x07
 #define CHGR_STATUS_FAST_CHARGE 0x03
 #define SCHG_CHGR_CHARGING_FCC 0x260A
-#define SMB1_CHGR_CHARGING_FCC ((SMB1_SLAVE_ID << 16) | SCHG_CHGR_CHARGING_FCC)
-#define SMB2_CHGR_CHARGING_FCC ((SMB2_SLAVE_ID << 16) | SCHG_CHGR_CHARGING_FCC)
-#define SMB3_CHGR_CHARGING_FCC ((SMB3_SLAVE_ID << 16) | SCHG_CHGR_CHARGING_FCC)
 
 #define SCHG_CHGR_PSM_CFG 0x27C0
 #define SCHG_CHGR_NORMAL_PSM_MODE 0x0
@@ -65,6 +53,16 @@
 #define EN_DEBUG_ACCESS_SRC 0x01
 #define EN_SWITCHER_DAM_500 0x05
 
+#define PMIC0_SLAVE_ID			0
+#define SDAM16_MEM_030			0x7F5E
+#define PMIC0_SDAM16_MEM_030		((PMIC0_SLAVE_ID << 16) | SDAM16_MEM_030)
+#define SDAM16_OS_TYPE_MASK		0x01	/* Bit 0: OSType */
+#define SDAM16_BOOT_REASON_MASK		0x30	/* Bits 5:4: SoCCP boot reason */
+#define SDAM16_INIT_MASK		(SDAM16_BOOT_REASON_MASK | SDAM16_OS_TYPE_MASK)
+#define OS_TYPE_HLOS			0x01
+#define OS_TYPE_BOOTLOADER		0x00
+#define BOOT_REASON_FRESHBOOT		0x00
+
 /*
  * SDAM15_MEM_061 (SPMI address 0x7E7D) - SetMaxPwrReq_BattSts register
  * Bit 6 - DEAD_BATT_STS
@@ -72,18 +70,40 @@
 #define SDAM15_MEM_061_ADDR	0x7E7D
 #define DEAD_BATT_STS	BIT(6)
 
+#define SDAM15_CHG_LIMIT_ENABLE_ADDR	0x7E73
+#define SDAM15_TARGET_SOC_ADDR		0x7E75
+#define SDAM15_DELTA_SOC_ADDR		0x7E76
+
+/* Minimum safe SoC (%) for off-mode/low-battery charge limiting; must be well above the
+ * EC critical battery threshold (~5%) so the device can always boot to OS.
+ */
+#define BATT_MIN_CHG_LIMIT_PERCENTAGE	20
+#define BATT_FULL_PERCENTAGE		100
+enum chg_limit_enable {
+	CHG_LIMIT_DISABLE = 2,
+	CHG_LIMIT_ENABLE,
+};
+
 #define DELAY_CHARGING_APPLET_MS 2000 /* 2sec */
 #define CHARGING_RAIL_STABILIZATION_DELAY_MS 15000 /* 15sec */
 #define DEAD_BATTERY_CHARGING_LOOP_EXIT_MS (10 * 60 * 1000) /* 10min */
 #define DELAY_CHARGING_ACTIVE_LB_MS 4000 /* 4sec */
 #define SMB_FCC_MULTIPLIER_MA 50
 #define SMB_READ_DELAY_MS 5
-#define ICURR_READ_RETRY_COUNT 5
-#define ICURR_READ_RETRY_DELAY_MS 100 /* 5 * 100ms = 500ms total window */
+#define ICURR_READ_RETRY_COUNT 10
+#define ICURR_READ_RETRY_DELAY_MS 500 /* 10 * 500ms = 5000ms total window */
 enum charging_status {
 	CHRG_DISABLE,
 	CHRG_ENABLE,
 };
+
+static const uint8_t smb_slave_ids[] = {
+	SMB1_SLAVE_ID,
+	SMB2_SLAVE_ID,
+	SMB3_SLAVE_ID,
+};
+_Static_assert(CONFIG_MAINBOARD_SMB_COUNT <= ARRAY_SIZE(smb_slave_ids),
+	       "CONFIG_MAINBOARD_SMB_COUNT exceeds smb_slave_ids[]");
 
 static struct sdam_config {
 uint32_t addr;
@@ -91,6 +111,7 @@ uint8_t mask;
 uint8_t value;
 } default_sdam_config[] = {
 	{SDAM15_MEM_061_ADDR, DEAD_BATT_STS, 0},
+	{PMIC0_SDAM16_MEM_030, SDAM16_INIT_MASK, (BOOT_REASON_FRESHBOOT << 4) | OS_TYPE_HLOS},
 };
 
 /*
@@ -105,20 +126,25 @@ void init_sdam_config(void)
 				default_sdam_config[i].value);
 }
 
+void configure_soccp_charging_mode_bootloader(void)
+{
+	spmi_rmw8(PMIC0_SDAM16_MEM_030, SDAM16_INIT_MASK,
+		    (BOOT_REASON_FRESHBOOT << 4) | OS_TYPE_BOOTLOADER);
+}
+
 /*
  * Check if the SMBxxxx charger has transitioned from trickle/pre-charge
  * into fast charge mode (BATFET closed and FCC loop engaged).
  */
 bool is_fast_charge_ready(void)
 {
-	int smb1_status1 = spmi_read8_safe(SMB1_CHGR_STATUS_REG);
-	int smb2_status1 = spmi_read8_safe(SMB2_CHGR_STATUS_REG);
-	int smb3_status1 = spmi_read8_safe(SMB3_CHGR_STATUS_REG);
-
-	if ((smb1_status1 >= 0 && (smb1_status1 & CHGR_STATUS_MASK) == CHGR_STATUS_FAST_CHARGE) ||
-	    (smb2_status1 >= 0 && (smb2_status1 & CHGR_STATUS_MASK) == CHGR_STATUS_FAST_CHARGE) ||
-	    (smb3_status1 >= 0 && (smb3_status1 & CHGR_STATUS_MASK) == CHGR_STATUS_FAST_CHARGE))
-		return true;
+	for (size_t i = 0; i < CONFIG_MAINBOARD_SMB_COUNT; i++) {
+		int status = spmi_read8_safe(SPMI_ADDR(smb_slave_ids[i],
+						     SCHG_CHGR_STATUS_REG));
+		if (status >= 0 &&
+		    (status & CHGR_STATUS_MASK) == CHGR_STATUS_FAST_CHARGE)
+			return true;
+	}
 
 	return false;
 }
@@ -152,52 +178,47 @@ static void smb_config_low_power_psm(uint8_t slave_id)
 static void smb_enter_low_power_psm_at_poweroff(void)
 {
 	/* Shutdown: low power sequence */
-	smb_config_low_power_psm(SMB1_SLAVE_ID);
-	smb_config_low_power_psm(SMB2_SLAVE_ID);
-	smb_config_low_power_psm(SMB3_SLAVE_ID);
+	for (size_t i = 0; i < CONFIG_MAINBOARD_SMB_COUNT; i++)
+		smb_config_low_power_psm(smb_slave_ids[i]);
 }
 
 static void smb_enter_normal_power_psm_at_offmode(void)
 {
 	/* Off-mode: charging sequence */
-	smb_config_normal_psm(SMB1_SLAVE_ID);
-	smb_config_normal_psm(SMB2_SLAVE_ID);
-	smb_config_normal_psm(SMB3_SLAVE_ID);
+	for (size_t i = 0; i < CONFIG_MAINBOARD_SMB_COUNT; i++)
+		smb_config_normal_psm(smb_slave_ids[i]);
 }
 
 static int get_battery_icurr_ma(void)
 {
-	const uint32_t smb_regs[] = {
-		SMB1_CHGR_CHARGING_FCC,
-		SMB2_CHGR_CHARGING_FCC,
-		SMB3_CHGR_CHARGING_FCC,
-	};
-	int icurr = 0;
+	bool all_failed = true;
 
 	for (int retry = 0; retry < ICURR_READ_RETRY_COUNT; retry++) {
-		for (size_t i = 0; i < ARRAY_SIZE(smb_regs); i++) {
+		for (size_t i = 0; i < CONFIG_MAINBOARD_SMB_COUNT; i++) {
 			mdelay(SMB_READ_DELAY_MS);
-			icurr = spmi_read8_safe(smb_regs[i]);
+			int icurr = spmi_read8_safe(SPMI_ADDR(smb_slave_ids[i],
+					SCHG_CHGR_CHARGING_FCC));
+			if (icurr >= 0)
+				all_failed = false;
 			/* Valid charging current detected */
 			if (icurr > 0)
 				return icurr * SMB_FCC_MULTIPLIER_MA;
 		}
 
+		printk(BIOS_DEBUG, "Transient zero icurr (retry %d/%d)\n",
+		       retry + 1, ICURR_READ_RETRY_COUNT);
+
 		/* Transient drop to zero: wait before next retry */
-		if (retry < ICURR_READ_RETRY_COUNT - 1) {
-			printk(BIOS_DEBUG, "Transient zero icurr (retry %d/%d)\n",
-			       retry + 1, ICURR_READ_RETRY_COUNT);
+		if (retry < ICURR_READ_RETRY_COUNT - 1)
 			mdelay(ICURR_READ_RETRY_DELAY_MS);
-		}
 	}
 
 	/* Final safety: if all failed (still negative), treat as 0 */
-	if (icurr < 0)
+	if (all_failed)
 		printk(BIOS_ERR, "Critical: All SMB registers failed to read.\n");
 
 	return 0;
 }
-
 
 static void clear_ec_manual_poweron_event(void)
 {
@@ -267,116 +288,129 @@ void chromeec_finalize_and_poweroff(bool skip_heartbeat)
 	google_chromeec_ap_poweroff();
 }
 
+/*
+ * Check for lid open or power button press to exit charging applet and boot OS.
+ */
+static void check_manual_poweron_event(void)
+{
+	if (detect_ec_manual_poweron_event()) {
+		printk(BIOS_INFO, "Exiting charging applet to boot to OS\n");
+		do_board_reset();
+	}
+}
+
+/*
+ * Handle power-off due to charger disconnection or dropped charging state.
+ */
+static void handle_charging_abort_poweroff(bool skip_heartbeat)
+{
+	printk(BIOS_INFO, "Issuing power-off due to change in charging state.\n");
+	if (detect_ac_unplug_event())
+		clear_ac_unplug_event();
+
+	chromeec_finalize_and_poweroff(skip_heartbeat);
+}
+
+/*
+ * Monitor temperature sensors and shut down if thermal threshold is exceeded.
+ */
+static void check_thermal_threshold_trip(bool skip_heartbeat)
+{
+	bool has_crossed_threshold = false;
+
+	qcom_tsens_monitor_all(&has_crossed_threshold);
+	if (has_crossed_threshold) {
+		printk(BIOS_INFO, "Issuing power-off due to temperature trip.\n");
+		chromeec_finalize_and_poweroff(skip_heartbeat);
+	}
+}
+
+/*
+ * Safely render the notification splash screen and cleanly tear down the display.
+ */
+static void show_charging_splash_notification(void)
+{
+	printk(BIOS_INFO, "Displaying charging splash notification\n");
+	display_startup();
+}
+
+/*
+ * Wait for battery charging current to engage within the stabilization window.
+ */
+static void wait_for_initial_charging_enable(enum boot_mode_t boot_mode)
+{
+	struct stopwatch sw;
+	const long timeout_ms = CHARGING_RAIL_STABILIZATION_DELAY_MS;
+
+	printk(BIOS_INFO, "Initiating charging...\n");
+	smb_enter_normal_power_psm_at_offmode();
+
+	stopwatch_init_msecs_expire(&sw, timeout_ms);
+
+	while (!get_battery_icurr_ma()) {
+		check_manual_poweron_event();
+
+		if (detect_ac_unplug_event())
+			handle_charging_abort_poweroff(false);
+
+		if (stopwatch_expired(&sw)) {
+			printk(BIOS_WARNING, "Charging not enabled after %ld ms. Abort.\n",
+			       timeout_ms);
+			bool skip_heartbeat = (boot_mode == LB_BOOT_MODE_LOW_BATTERY_CHARGING);
+			handle_charging_abort_poweroff(skip_heartbeat);
+		}
+
+		mdelay(200);
+	}
+
+	printk(BIOS_INFO, "Charging ready after %lld ms\n", stopwatch_duration_msecs(&sw));
+}
+
+/*
+ * Main charging monitor loop.
+ */
 void launch_charger_applet(enum boot_mode_t boot_mode)
 {
 	if (!CONFIG(EC_GOOGLE_CHROMEEC))
 		return;
 
-	static const long charging_enable_timeout_ms = CHARGING_RAIL_STABILIZATION_DELAY_MS;
-	struct stopwatch sw;
-	bool has_crossed_threshold = false;
-	bool has_entered_dead_battery_mode = false;
-	bool skip_heartbeat = false;
+	struct stopwatch display_sw;
+	bool needs_deferred_display = (boot_mode == LB_BOOT_MODE_LOW_BATTERY_CHARGING ||
+				       boot_mode == LB_BOOT_MODE_OFFMODE_CHARGING);
+	bool display_rendered = !needs_deferred_display;
 
-	printk(BIOS_INFO, "Inside %s. Initiating charging\n", __func__);
+	printk(BIOS_INFO, "Inside %s\n", __func__);
 
-	smb_enter_normal_power_psm_at_offmode();
-
-	stopwatch_init_msecs_expire(&sw, charging_enable_timeout_ms);
-
-	while (!get_battery_icurr_ma()) {
-		if (detect_ec_manual_poweron_event()) {
-			printk(BIOS_INFO, "Exiting charging applet to boot to OS\n");
-			do_board_reset();
-		}
-
-		/* Relying on debounce logic before bailing out */
-		if (detect_ac_unplug_event()) {
-			printk(BIOS_INFO, "Issuing power-off due to changer disconnection.\n");
-			clear_ac_unplug_event();
-			chromeec_finalize_and_poweroff(skip_heartbeat);
-		}
-
-		if (stopwatch_expired(&sw)) {
-			printk(BIOS_WARNING, "Charging not enabled %ld ms. Abort.\n",
-					charging_enable_timeout_ms);
-			/*
-			 * If firmware-based charging fails to enable within the timeout,
-			 * do not simply return, as this leaves IPs uninitialized and
-			 * causes a boot hang. Instead, issue a shutdown if not charging.
-			 */
-			printk(BIOS_INFO, "Issuing power-off.\n");
-			if (detect_ac_unplug_event())
-				clear_ac_unplug_event();
-
-			if (boot_mode == LB_BOOT_MODE_LOW_BATTERY_CHARGING)
-				skip_heartbeat = true;
-
-			chromeec_finalize_and_poweroff(skip_heartbeat);
-		}
-		mdelay(200);
-	}
-	printk(BIOS_INFO, "Charging ready after %lld ms\n", stopwatch_duration_msecs(&sw));
-
-	static const long dead_battery_charging_timeout_ms = DEAD_BATTERY_CHARGING_LOOP_EXIT_MS;
-	uint32_t capacity;
-	if (google_chromeec_read_batt_remaining_capacity(&capacity) < 0) {
-		printk(BIOS_WARNING, "Failed to get battery capacity\n");
-		return;
-	}
-	/*
-	 * If the remaining battery is less than
-	 * DEAD_BATT_CHG_THRESHOLD_MAH threshold, enter low-battery
-	 * charging mode and start a timeout timer to come out from dead battery charging
-	 * mode.
-	 */
-	if (capacity <= DEAD_BATT_CHG_THRESHOLD_MAH) {
-		has_entered_dead_battery_mode = true;
-		stopwatch_init_msecs_expire(&sw, dead_battery_charging_timeout_ms);
+	/* 1. Arm timer for deferred display notification */
+	if (needs_deferred_display) {
+		show_charging_splash_notification();
+		stopwatch_init_msecs_expire(&display_sw, CONFIG_PLATFORM_POST_RENDER_DELAY_SEC * 1000);
 	}
 
+	/* 2. Ensure charging is active before proceeding */
+	wait_for_initial_charging_enable(boot_mode);
+
+	/* 3. Steady-state charging loop */
 	do {
-		/* Add static delay before reading the charging applet pre-requisites */
 		mdelay(DELAY_CHARGING_APPLET_MS);
 
-		if (has_entered_dead_battery_mode) {
-			if (stopwatch_expired(&sw)) {
-				printk(BIOS_INFO, "Issuing power-off to come out from"
-						" dead battery charging mode.\n");
-				google_chromeec_ap_poweroff();
-			}
-		}
+		/* Verify charging is still actively flowing */
+		if (!get_battery_icurr_ma())
+			handle_charging_abort_poweroff(true);
+
+		/* Check user input (power button / lid open) */
+		check_manual_poweron_event();
+
+		/* Thermal safety check */
+		check_thermal_threshold_trip(false);
 
 		/*
-		 * Issue a shutdown if not charging.
+		 * Tear down the display after the splash rendered timer expires to save
+		 * power while continuing to charge in the background.
 		 */
-		if (!get_battery_icurr_ma()) {
-			printk(BIOS_INFO, "Issuing power-off due to change in charging state.\n");
-			if (detect_ac_unplug_event())
-				clear_ac_unplug_event();
-			skip_heartbeat = true;
-			chromeec_finalize_and_poweroff(skip_heartbeat);
-		}
-
-		/*
-		 * Exit the charging loop in the event of lid open or power
-		 * button press.
-		 *
-		 * Reset the device to ensure a fresh boot to OS.
-		 * This is required to avoid any kind of tear-down due to ADSP-lite
-		 * being loaded and need some clean up before loading ADSP firmware by
-		 * linux kernel.
-		 */
-		if (detect_ec_manual_poweron_event()) {
-			printk(BIOS_INFO, "Exiting charging applet to boot to OS\n");
-			do_board_reset();
-		}
-
-		/* Issue a shutdown in the event of temperature trip */
-		qcom_tsens_monitor_all(&has_crossed_threshold);
-		if (has_crossed_threshold) {
-			printk(BIOS_INFO, "Issuing power-off due to temperature trip.\n");
-			chromeec_finalize_and_poweroff(skip_heartbeat);
+		if (!display_rendered && stopwatch_expired(&display_sw)) {
+			display_stop();
+			display_rendered = true;
 		}
 	} while (true);
 }
@@ -403,20 +437,20 @@ void configure_debug_access_port(void)
  */
 void enable_slow_battery_charging(void)
 {
-	/* Configure FCC and enable charging */
 	printk(BIOS_INFO, "Use slow charging without fast charge support\n");
-	spmi_write8(SMB1_CHGR_MAX_FCC_CFG, FCC_3A_STEP_50MA);
-	spmi_write8(SMB2_CHGR_MAX_FCC_CFG, FCC_3A_STEP_50MA);
-	spmi_write8(SMB3_CHGR_MAX_FCC_CFG, FCC_3A_STEP_50MA);
+	for (size_t i = 0; i < CONFIG_MAINBOARD_SMB_COUNT; i++) {
+		uint8_t sid = smb_slave_ids[i];
+		/* Configure FCC and enable charging */
+		spmi_write8(SPMI_ADDR(sid, SCHG_CHGR_MAX_FAST_CHARGE_CURRENT_CFG),
+			    FCC_3A_STEP_50MA);
 
-	/* Set pre-charge current to 1A so recovery completes quickly */
-	spmi_write8(SMB1_CHGR_MAX_PRE_CHARGE_CFG, PRE_CHARGE_CURRENT_250MA_STEP_50MA);
-	spmi_write8(SMB2_CHGR_MAX_PRE_CHARGE_CFG, PRE_CHARGE_CURRENT_250MA_STEP_50MA);
-	spmi_write8(SMB3_CHGR_MAX_PRE_CHARGE_CFG, PRE_CHARGE_CURRENT_250MA_STEP_50MA);
+		/* Set pre-charge current to 1A so recovery completes quickly */
+		spmi_write8(SPMI_ADDR(sid, SCHG_CHGR_PRE_CHARGE_CURRENT_CFG),
+			    PRE_CHARGE_CURRENT_250MA_STEP_50MA);
 
-	spmi_write8(SMB1_CHGR_CHRG_EN_CMD, CHRG_ENABLE);
-	spmi_write8(SMB2_CHGR_CHRG_EN_CMD, CHRG_ENABLE);
-	spmi_write8(SMB3_CHGR_CHRG_EN_CMD, CHRG_ENABLE);
+		spmi_write8(SPMI_ADDR(sid, SCHG_CHGR_CHARGING_ENABLE_CMD),
+			    CHRG_ENABLE);
+	}
 }
 
 /*
@@ -425,12 +459,44 @@ void enable_slow_battery_charging(void)
 void disable_slow_battery_charging(void)
 {
 	printk(BIOS_INFO, "Disable slow charge support\n");
-	spmi_write8(SMB1_CHGR_CHRG_EN_CMD, CHRG_DISABLE);
-	spmi_write8(SMB2_CHGR_CHRG_EN_CMD, CHRG_DISABLE);
-	spmi_write8(SMB3_CHGR_CHRG_EN_CMD, CHRG_DISABLE);
-	spmi_write8(SMB1_CHGR_MAX_FCC_CFG, FCC_DISABLE);
-	spmi_write8(SMB2_CHGR_MAX_FCC_CFG, FCC_DISABLE);
-	spmi_write8(SMB3_CHGR_MAX_FCC_CFG, FCC_DISABLE);
+	for (size_t i = 0; i < CONFIG_MAINBOARD_SMB_COUNT; i++) {
+		uint8_t sid = smb_slave_ids[i];
+		spmi_write8(SPMI_ADDR(sid, SCHG_CHGR_CHARGING_ENABLE_CMD),
+			    CHRG_DISABLE);
+		spmi_write8(SPMI_ADDR(sid, SCHG_CHGR_MAX_FAST_CHARGE_CURRENT_CFG),
+			    FCC_DISABLE);
+	}
+}
+
+/*
+ * Configure battery charge limits in SDAM for SOCCP charging applet.
+ * Queries current charge limit thresholds from the EC via host command.
+ */
+static void configure_charge_limit_sdam(void)
+{
+	struct ec_response_charge_control resp;
+
+	/* Default to disabled so stale SDAM state is always cleared on early return */
+	spmi_write8(SDAM15_CHG_LIMIT_ENABLE_ADDR, CHG_LIMIT_DISABLE);
+
+	if (!CONFIG(EC_GOOGLE_CHROMEEC))
+		return;
+
+	if (google_chromeec_get_charge_control(&resp) != 0)
+		return;
+
+	if (resp.mode != CHARGE_CONTROL_NORMAL ||
+	    resp.sustain_soc.lower < BATT_MIN_CHG_LIMIT_PERCENTAGE ||
+	    resp.sustain_soc.lower > resp.sustain_soc.upper ||
+	    resp.sustain_soc.upper > BATT_FULL_PERCENTAGE)
+		return;
+
+	uint8_t lower = (uint8_t)resp.sustain_soc.lower;
+	uint8_t upper = (uint8_t)resp.sustain_soc.upper;
+
+	spmi_write8(SDAM15_TARGET_SOC_ADDR, upper);
+	spmi_write8(SDAM15_DELTA_SOC_ADDR, upper - lower);
+	spmi_write8(SDAM15_CHG_LIMIT_ENABLE_ADDR, CHG_LIMIT_ENABLE);
 }
 
 /*
@@ -440,7 +506,9 @@ void disable_slow_battery_charging(void)
  */
 void enable_fast_battery_charging(void)
 {
-	/* TODO */
+	qupv3_fw_load();
+	configure_charge_limit_sdam();
+	soccp_fw_load();
 }
 
 bool is_low_power_boot_with_charger(void)

@@ -34,6 +34,8 @@ romstage-y += ../common/mmu.c
 romstage-y += ../common/watchdog.c
 romstage-y += mmu.c
 romstage-y += ../common/aop_load_reset.c
+romstage-y += hyp_ac_config.c
+romstage-$(CONFIG_QC_SOCCP_ENABLE) += soccp_load_reset.c
 romstage-$(CONFIG_DRIVERS_UART) += ../common/qupv3_uart.c
 romstage-$(CONFIG_SOC_QUALCOMM_CDT) += ../common/cdt.c
 romstage-y += platform_info.c
@@ -60,14 +62,25 @@ ramstage-y += lpass.c
 ramstage-y += ../common/cmd_db.c
 ramstage-y += ../common/rpmh.c ../common/rpmh_bcm.c ../common/rpmh_regulator.c ../common/rpmh_rsc.c
 ramstage-y += rpmh_rsc_init.c
+ramstage-y += display/disp.c
+ramstage-y += display/edp_ctrl.c
+ramstage-y += display/edp_aux.c
+ramstage-y += display/edp_phy_3nm.c
+ramstage-y += display/edp_link_train.c
+ramstage-y += display/mdp_intf_TG.c
+ramstage-y += display/vbif.c
+ramstage-y += display/sspp.c
+ramstage-y += display/edp_panel_tu.c
 ramstage-y += ../common/pmic_gpio.c
 ramstage-$(CONFIG_SOC_QUALCOMM_CDT) += ../common/cdt.c
 ramstage-y += platform_info.c
 ramstage-y += usb/usb.c
 ramstage-y += usb/snps_usb_phy.c
 ramstage-y += usb/qmpv4_usb_phy.c
+ramstage-y += usb/qmpv4_usb4_dp_phy.c
 ramstage-y += ../common/tsens.c
 ramstage-y += tsens_map.c
+ramstage-y += ufs.c
 
 ################################################################################
 
@@ -392,6 +405,50 @@ $(SHRM_META_CBFS)-compression := $(CBFS_PRERAM_COMPRESS_FLAG)
 cbfs-files-y += $(SHRM_META_CBFS)
 
 ################################################################################
+SOCCP_FILE := $(CALYPSO_BLOB)/$(BLOB_VARIANT)/soccp/soccp.mbn
+SOCCP_CBFS := $(CONFIG_CBFS_PREFIX)/soccp
+$(SOCCP_CBFS)-file := $(SOCCP_FILE)
+$(SOCCP_CBFS)-type := payload
+$(SOCCP_CBFS)-compression := $(CBFS_COMPRESS_FLAG)
+cbfs-files-y += $(SOCCP_CBFS)
+
+################################################################################
+# Rule to create soccp_meta from soccp.mbn
+# This rule depends on soccp.mbn built and the extractor script existing.
+$(obj)/mainboard/$(MAINBOARDDIR)/soccp_meta: $(CALYPSO_BLOB)/$(BLOB_VARIANT)/soccp/soccp.mbn util/qualcomm/elf_segment_extractor.py
+	@echo "Extracting ELF headers and hash table segment from $< to $@"
+	@util/qualcomm/elf_segment_extractor.py --eh --pht --hashtable $< $@
+
+SOCCP_META_FILE := $(obj)/mainboard/$(MAINBOARDDIR)/soccp_meta
+SOCCP_META_CBFS := $(CONFIG_CBFS_PREFIX)/soccp_meta
+$(SOCCP_META_CBFS)-file := $(SOCCP_META_FILE)
+$(SOCCP_META_CBFS)-type := raw
+$(SOCCP_META_CBFS)-compression := none
+cbfs-files-y += $(SOCCP_META_CBFS)
+
+################################################################################
+SOCCP_DTB_FILE := $(CALYPSO_BLOB)/$(BLOB_VARIANT)/soccp/soccp_dtb.mbn
+SOCCP_DTB_CBFS := $(CONFIG_CBFS_PREFIX)/soccp_dtb
+$(SOCCP_DTB_CBFS)-file := $(SOCCP_DTB_FILE)
+$(SOCCP_DTB_CBFS)-type := payload
+$(SOCCP_DTB_CBFS)-compression := none
+cbfs-files-y += $(SOCCP_DTB_CBFS)
+
+################################################################################
+# Rule to create soccp_dtb_meta from soccp_dtb.mbn
+# This rule depends on soccp_dtb.mbn built and the extractor script existing.
+$(obj)/mainboard/$(MAINBOARDDIR)/soccp_dtb_meta: $(CALYPSO_BLOB)/$(BLOB_VARIANT)/soccp/soccp_dtb.mbn util/qualcomm/elf_segment_extractor.py
+	@echo "Extracting ELF headers and hash table segment from $< to $@"
+	@util/qualcomm/elf_segment_extractor.py --eh --pht --hashtable $< $@
+
+SOCCP_DTB_META_FILE := $(obj)/mainboard/$(MAINBOARDDIR)/soccp_dtb_meta
+SOCCP_DTB_META_CBFS := $(CONFIG_CBFS_PREFIX)/soccp_dtb_meta
+$(SOCCP_DTB_META_CBFS)-file := $(SOCCP_DTB_META_FILE)
+$(SOCCP_DTB_META_CBFS)-type := raw
+$(SOCCP_DTB_META_CBFS)-compression := none
+cbfs-files-y += $(SOCCP_DTB_META_CBFS)
+
+################################################################################
 GSI_FW_FILE := $(CALYPSO_BLOB)/qup_fw/gsi_fw.bin
 GSI_FW_CBFS := $(CONFIG_CBFS_PREFIX)/gsi_fw
 $(GSI_FW_CBFS)-file := $(GSI_FW_FILE)
@@ -400,6 +457,38 @@ $(GSI_FW_CBFS)-compression := none
 cbfs-files-y += $(GSI_FW_CBFS)
 
 ################################################################################
+QUPV3_FW_FILE := $(CALYPSO_BLOB)/qup_fw/qupv3_fw.elf
+QUPV3_FW_CBFS := $(CONFIG_CBFS_PREFIX)/qupv3_fw
+$(QUPV3_FW_CBFS)-file := $(QUPV3_FW_FILE)
+$(QUPV3_FW_CBFS)-type := payload
+cbfs-files-y += $(QUPV3_FW_CBFS)
+
+################################################################################
+
+HYPAC_CFG_FILE := $(CALYPSO_BLOB)/ac_policy/hyp_ac_config.elf
+HYPAC_CFG_FILE_CBFS := $(CONFIG_CBFS_PREFIX)/hypac_cfg
+$(HYPAC_CFG_FILE_CBFS)-file := $(HYPAC_CFG_FILE)
+$(HYPAC_CFG_FILE_CBFS)-type := payload
+$(HYPAC_CFG_FILE_CBFS)-compression := $(CBFS_COMPRESS_FLAG)
+cbfs-files-y += $(HYPAC_CFG_FILE_CBFS)
+
+################################################################################
+
+# Rule to create hyp_ac_meta from hyp_ac_config.elf
+# This rule depends on hyp_ac_config.elf built and the extractor script existing.
+$(obj)/mainboard/$(MAINBOARDDIR)/hyp_ac_meta: $(CALYPSO_BLOB)/ac_policy/hyp_ac_config.elf util/qualcomm/elf_segment_extractor.py
+	@echo "Extracting ELF headers and hash table segment from $< to $@"
+	@util/qualcomm/elf_segment_extractor.py --eh --pht --hashtable $< $@
+
+HYP_AC_META_FILE := $(obj)/mainboard/$(MAINBOARDDIR)/hyp_ac_meta
+HYP_AC_META_CBFS := $(CONFIG_CBFS_PREFIX)/hyp_ac_meta
+$(HYP_AC_META_CBFS)-file := $(HYP_AC_META_FILE)
+$(HYP_AC_META_CBFS)-type := raw
+$(HYP_AC_META_CBFS)-compression := $(CBFS_COMPRESS_FLAG)
+cbfs-files-y += $(HYP_AC_META_CBFS)
+
+################################################################################
+
 ifeq ($(CONFIG_ARM64_USE_SECURE_OS),y)
 
 DEVCFG_TZ_FILE := $(CALYPSO_BLOB)/qtee/tz_oem_config.mbn
@@ -424,14 +513,6 @@ $(TZAC_CFG_FILE_CBFS)-file := $(TZAC_CFG_FILE)
 $(TZAC_CFG_FILE_CBFS)-type := payload
 $(TZAC_CFG_FILE_CBFS)-compression := $(CBFS_COMPRESS_FLAG)
 cbfs-files-y += $(TZAC_CFG_FILE_CBFS)
-
-################################################################################
-HYPAC_CFG_FILE := $(CALYPSO_BLOB)/ac_policy/hyp_ac_config.elf
-HYPAC_CFG_FILE_CBFS := $(CONFIG_CBFS_PREFIX)/hypac_cfg
-$(HYPAC_CFG_FILE_CBFS)-file := $(HYPAC_CFG_FILE)
-$(HYPAC_CFG_FILE_CBFS)-type := payload
-$(HYPAC_CFG_FILE_CBFS)-compression := $(CBFS_COMPRESS_FLAG)
-cbfs-files-y += $(HYPAC_CFG_FILE_CBFS)
 
 endif # ifeq ($(CONFIG_ARM64_USE_SECURE_OS),y)
 ################################################################################

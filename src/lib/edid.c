@@ -28,6 +28,7 @@ struct edid_context {
 	int has_name_descriptor;
 	int has_range_descriptor;
 	int has_preferred_timing;
+	int has_displayid_preferred_timing;
 	int has_valid_checksum;
 	int has_valid_cvt;
 	int has_valid_dummy_block;
@@ -181,7 +182,7 @@ detailed_block(struct edid *result_edid, unsigned char *x, int in_extension,
 	struct edid *out = &tmp_edid;
 	int i;
 
-	if (console_log_level(BIOS_SPEW)) {
+	if (console_log_target(BIOS_SPEW)) {
 		printk(BIOS_SPEW, "Hex of detail: ");
 		for (i = 0; i < 18; i++)
 			printk(BIOS_SPEW, "%02x", x[i]);
@@ -1086,7 +1087,8 @@ static int displayid_type_7_timing_block(
 		displayid_detailed_timing(desc, &tmp);
 
 		c->did_detailed_timing = 1;
-		if ((desc->flags & 0x80) && !c->has_preferred_timing) {
+		if ((desc->flags & 0x80) && !c->has_displayid_preferred_timing) {
+			c->has_displayid_preferred_timing = 1;
 			c->has_preferred_timing = 1;
 			*result_edid = tmp;
 		}
@@ -1137,7 +1139,7 @@ static int parse_displayid(
 
 	/* Support Display ID structure 2.0 only */
 	if (sh->revision != DISPLAY_ID_STRUCTURE_VERSION_20) {
-		printk(BIOS_SPEW, "Unsupported Display ID revison: %x\n", sh->revision);
+		printk(BIOS_SPEW, "Unsupported Display ID revision: %x\n", sh->revision);
 		goto validate_checksum;
 	}
 

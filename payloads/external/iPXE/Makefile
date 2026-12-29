@@ -1,8 +1,8 @@
 ## SPDX-License-Identifier: GPL-2.0-only
 
-# 2022.1 - Last commit of January 2022
+# 2026.11 - Last commit of November 2026
 # When updating, change the name both here and in payloads/external/iPXE/Kconfig
-STABLE_COMMIT_ID=7c39c04a537ce29dccc6f2bae9749d1d371429c1
+STABLE_COMMIT_ID=21f9cda4d5fdaa3ccb211bdc1e19ecad391fd6af
 
 TAG-$(CONFIG_IPXE_MASTER)=origin/master
 TAG-$(CONFIG_IPXE_STABLE)=$(STABLE_COMMIT_ID)
@@ -35,10 +35,12 @@ fetch: $(project_dir)
 
 checkout: fetch
 	echo "    Checking out $(project_name) revision $(TAG-y)"
-	cd  $(project_dir); \
-		git checkout master; \
+	cd $(project_dir) && \
+		git checkout -f master && \
+		git reset --hard && \
+		git clean -fdx && \
 		git branch -D coreboot 2>/dev/null; \
-		git checkout -b coreboot $(TAG-y)
+		git checkout -B coreboot $(TAG-y)
 
 config: checkout
 ifeq ($(CONSOLE_SERIAL),yy)

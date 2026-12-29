@@ -7,6 +7,8 @@
 #include <string.h>
 #include <getopt.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <stddef.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <commonlib/helpers.h>
@@ -17,16 +19,23 @@
 #define O_BINARY 0
 #endif
 
-/**
- * PTR_IN_RANGE - examine whether a pointer falls in [base, base + limit)
- * @param ptr:    the non-void* pointer to a single arbitrary-sized object.
- * @param base:   base address represented with char* type.
- * @param limit:  upper limit of the legal address.
- *
+/* The flash descriptor region is the first 4 KiB of the image. */
+#define IFD_SIZE	4096
+/* FLUMAP1 is the dword before the 256-byte OEM section at its end. */
+#define OEM_OFFSET	(IFD_SIZE - 256)
+#define FLUMAP1_OFFSET	(OEM_OFFSET - 4)
+/* Number of bytes of the OEM section that dump_oem() prints. */
+#define OEM_DUMP_SIZE	64
+
+/*
+ * Return true if the len-byte object at offset off lies entirely within an
+ * image of size bytes. Check offsets before forming any pointer from them:
+ * computing a pointer outside the image buffer is undefined behavior.
  */
-#define PTR_IN_RANGE(ptr, base, limit)			\
-	((const char *)(ptr) >= (base) &&		\
-	 (const char *)&(ptr)[1] <= (base) + (limit))
+static bool in_image(size_t off, size_t len, int size)
+{
+	return size >= 0 && off <= (size_t)size && len <= (size_t)size - off;
+}
 
 /**
  * PLATFORM_HAS_GBE_REGION - some platforms do not support the PCH GbE LAN region
@@ -99,33 +108,42 @@ static const struct region_name region_names[MAX_REGIONS] = {
 
 /* port from flashrom */
 static const char *const ich_chipset_names[] = {
-	"Unknown ICH",
-	"ICH8",
-	"ICH9",
-	"ICH10",
-	"Unknown PCH",
-	"5 series Ibex Peak",
-	"6 series Cougar Point",
-	"7 series Panther Point",
-	"8 series Lynx Point",
-	"Baytrail",
-	"8 series Lynx Point LP",
-	"8 series Wellsburg",
-	"9 series Wildcat Point",
-	"9 series Wildcat Point LP",
-	"Apollo Lake: N3xxx, J3xxx",
-	"Gemini Lake: N5xxx, J5xxx, N4xxx, J4xxx",
-	"Jasper Lake: N6xxx, N51xx, N45xx",
-	"Elkhart Lake: x6000 series Atom",
-	"100/200 series Sunrise Point",
-	"300 series Cannon Point",
-	"400 series Ice Point",
-	"500 series Tiger Point/ 600 series Alder Point",
-	"800 series Meteor Lake",
-	"C620 series Lewisburg",
-	"Denverton: C39xx",
-	NULL
+	[CHIPSET_ICH_UNKNOWN] = "Unknown ICH",
+	[CHIPSET_ICH8] = "ICH8",
+	[CHIPSET_ICH9] = "ICH9",
+	[CHIPSET_ICH10] = "ICH10",
+	[CHIPSET_PCH_UNKNOWN] = "Unknown PCH",
+	[CHIPSET_5_SERIES_IBEX_PEAK] = "5 series Ibex Peak",
+	[CHIPSET_6_SERIES_COUGAR_POINT] = "6 series Cougar Point",
+	[CHIPSET_7_SERIES_PANTHER_POINT] = "7 series Panther Point",
+	[CHIPSET_8_SERIES_LYNX_POINT] = "8 series Lynx Point",
+	[CHIPSET_BAYTRAIL] = "Baytrail",
+	[CHIPSET_8_SERIES_LYNX_POINT_LP] = "8 series Lynx Point LP",
+	[CHIPSET_8_SERIES_WELLSBURG] = "8 series Wellsburg",
+	[CHIPSET_9_SERIES_WILDCAT_POINT] = "9 series Wildcat Point",
+	[CHIPSET_9_SERIES_WILDCAT_POINT_LP] = "9 series Wildcat Point LP",
+	[CHIPSET_N_J_SERIES_APOLLO_LAKE] = "Apollo Lake: N3xxx, J3xxx",
+	[CHIPSET_N_J_SERIES_GEMINI_LAKE] = "Gemini Lake: N5xxx, J5xxx, N4xxx, J4xxx",
+	[CHIPSET_N_SERIES_JASPER_LAKE] = "Jasper Lake: N6xxx, N51xx, N45xx",
+	[CHIPSET_x6000_SERIES_ELKHART_LAKE] = "Elkhart Lake: x6000 series Atom",
+	[CHIPSET_100_200_SERIES_SUNRISE_POINT] = "100/200 series Sunrise Point",
+	[CHIPSET_300_SERIES_CANNON_POINT] = "300 series Cannon Point",
+	[CHIPSET_400_SERIES_ICE_POINT] = "400 series Ice Point",
+	[CHIPSET_500_600_SERIES_TIGER_ALDER_POINT] =
+		"500 series Tiger Point/ 600 series Alder Point",
+	[CHIPSET_800_SERIES_METEOR_LAKE] = "800 series Meteor Lake",
+	[CHIPSET_900_SERIES_PANTHER_LAKE] = "900 series Panther Lake",
+	[CHIPSET_900_SERIES_NOVA_LAKE] = "900 series Nova Lake",
+	[CHIPSET_C620_SERIES_LEWISBURG] = "C620 series Lewisburg",
+	[CHIPSET_DENVERTON] = "Denverton: C39xx",
 };
+
+static const char *chipset_name(int cs)
+{
+	if (cs < 0 || (size_t)cs >= ARRAY_SIZE(ich_chipset_names) || !ich_chipset_names[cs])
+		return "Unknown";
+	return ich_chipset_names[cs];
+}
 
 static struct fdbar *find_fd(char *image, int size)
 {
@@ -144,8 +162,7 @@ static struct fdbar *find_fd(char *image, int size)
 		return NULL;
 	}
 
-	struct fdbar *fdb = (struct fdbar *)(image + i);
-	return PTR_IN_RANGE(fdb, image, size) ? fdb : NULL;
+	return in_image(i, sizeof(struct fdbar), size) ? (struct fdbar *)(image + i) : NULL;
 }
 
 static char *find_flumap(char *image, int size)
@@ -159,8 +176,8 @@ static char *find_flumap(char *image, int size)
 	 * this is wrong and a simple fixed offset from the start of the image
 	 * works.
 	 */
-	char *flumap = image + 4096 - 256 - 4;
-	return PTR_IN_RANGE(flumap, image, size) ? flumap : NULL;
+	const size_t off = FLUMAP1_OFFSET;
+	return in_image(off, sizeof(uint32_t), size) ? image + off : NULL;
 }
 
 static struct fcba *find_fcba(char *image, int size)
@@ -168,8 +185,8 @@ static struct fcba *find_fcba(char *image, int size)
 	struct fdbar *fdb = find_fd(image, size);
 	if (!fdb)
 		return NULL;
-	struct fcba *fcba = (struct fcba *)(image + ((fdb->flmap0 & 0xff) << 4));
-	return PTR_IN_RANGE(fcba, image, size) ? fcba : NULL;
+	const size_t off = (fdb->flmap0 & 0xff) << 4;
+	return in_image(off, sizeof(struct fcba), size) ? (struct fcba *)(image + off) : NULL;
 }
 
 static struct fmba *find_fmba(char *image, int size)
@@ -177,8 +194,8 @@ static struct fmba *find_fmba(char *image, int size)
 	struct fdbar *fdb = find_fd(image, size);
 	if (!fdb)
 		return NULL;
-	struct fmba *fmba = (struct fmba *)(image + ((fdb->flmap1 & 0xff) << 4));
-	return PTR_IN_RANGE(fmba, image, size) ? fmba : NULL;
+	const size_t off = (fdb->flmap1 & 0xff) << 4;
+	return in_image(off, sizeof(struct fmba), size) ? (struct fmba *)(image + off) : NULL;
 }
 
 static struct frba *find_frba(char *image, int size)
@@ -186,9 +203,8 @@ static struct frba *find_frba(char *image, int size)
 	struct fdbar *fdb = find_fd(image, size);
 	if (!fdb)
 		return NULL;
-	struct frba *frba =
-		(struct frba *) (image + (((fdb->flmap0 >> 16) & 0xff) << 4));
-	return PTR_IN_RANGE(frba, image, size) ? frba : NULL;
+	const size_t off = ((fdb->flmap0 >> 16) & 0xff) << 4;
+	return in_image(off, sizeof(struct frba), size) ? (struct frba *)(image + off) : NULL;
 }
 
 static struct fpsba *find_fpsba(char *image, int size)
@@ -196,13 +212,10 @@ static struct fpsba *find_fpsba(char *image, int size)
 	struct fdbar *fdb = find_fd(image, size);
 	if (!fdb)
 		return NULL;
-	struct fpsba *fpsba =
-		(struct fpsba *) (image + (((fdb->flmap1 >> 16) & 0xff) << 4));
-
-	int SSL = ((fdb->flmap1 >> 24) & 0xff) * sizeof(uint32_t);
-	if ((((char *)fpsba) + SSL) >= (image + size))
-		return NULL;
-	return fpsba;
+	const size_t off = ((fdb->flmap1 >> 16) & 0xff) << 4;
+	/* Only the PSL straps described by FLMAP1 have to be present. */
+	const size_t len = ((fdb->flmap1 >> 24) & 0xff) * sizeof(uint32_t);
+	return in_image(off, len, size) ? (struct fpsba *)(image + off) : NULL;
 }
 
 static struct fmsba *find_fmsba(char *image, int size)
@@ -210,8 +223,51 @@ static struct fmsba *find_fmsba(char *image, int size)
 	struct fdbar *fdb = find_fd(image, size);
 	if (!fdb)
 		return NULL;
-	struct fmsba *fmsba = (struct fmsba *)(image + ((fdb->flmap2 & 0xff) << 4));
-	return PTR_IN_RANGE(fmsba, image, size) ? fmsba : NULL;
+	const size_t off = (fdb->flmap2 & 0xff) << 4;
+	return in_image(off, sizeof(struct fmsba), size) ? (struct fmsba *)(image + off) : NULL;
+}
+
+/* Return the number of VSCC table entries for the given VTL. */
+static int vtba_num_entries(int vtl)
+{
+	int max_len = sizeof(struct vtba) / sizeof(struct vscc);
+	return (vtl >> 1) < max_len ? (vtl >> 1) : max_len;
+}
+
+static struct vtba *find_vtba(char *image, int size)
+{
+	char *flumap = find_flumap(image, size);
+	if (!flumap)
+		return NULL;
+	uint32_t flumap1 = *(uint32_t *)flumap;
+	const size_t off = (flumap1 & 0xff) << 4;
+	/* Only the VTL entries described by FLUMAP1 have to be present. */
+	const size_t len = vtba_num_entries((flumap1 >> 8) & 0xff) * sizeof(struct vscc);
+	return in_image(off, len, size) ? (struct vtba *)(image + off) : NULL;
+}
+
+/* Return the part of the OEM section that dump_oem() prints, if present. */
+static uint8_t *find_oem(char *image, int size)
+{
+	return in_image(OEM_OFFSET, OEM_DUMP_SIZE, size) ? (uint8_t *)image + OEM_OFFSET : NULL;
+}
+
+/* Return true if PCH strap idx of fpsba lies within the image. */
+static bool pchstrap_in_image(const char *image, int size, const struct fpsba *fpsba,
+			      unsigned int idx)
+{
+	return in_image((const char *)fpsba - image + idx * sizeof(uint32_t),
+			sizeof(uint32_t), size);
+}
+
+/* Exit if PCH strap idx of fpsba does not lie within the image. */
+static void require_pchstrap(const char *image, int size, const struct fpsba *fpsba,
+			     unsigned int idx)
+{
+	if (!pchstrap_in_image(image, size, fpsba, idx)) {
+		fprintf(stderr, "PCHSTRP%u is outside the image\n", idx);
+		exit(EXIT_FAILURE);
+	}
 }
 
 /* port from flashrom */
@@ -327,6 +383,9 @@ static void check_ifd_version(char *image, int size)
 {
 	const struct fdbar *fdb = find_fd(image, size);
 
+	if (!fdb)
+		exit(EXIT_FAILURE);
+
 	if (is_platform_ifd_2()) {
 		chipset = ifd2_platform_to_chipset(platform);
 		if (chipset == CHIPSET_8_SERIES_WELLSBURG)
@@ -419,7 +478,10 @@ static void dump_region(unsigned int num, const struct frba *frba)
 
 static int sort_compare(const void *a, const void *b)
 {
-	return *(size_t *)a - *(size_t *)b;
+	const size_t x = *(const size_t *)a;
+	const size_t y = *(const size_t *)b;
+
+	return (x > y) - (x < y);
 }
 
 /*
@@ -442,7 +504,7 @@ static int max_regions_from_fdbar(const struct fdbar *fdb)
 	const size_t fmba = (fdb->flmap1 & 0xff) << 4;
 	const size_t frba = ((fdb->flmap0 >> 16) & 0xff) << 4;
 	const size_t fpsba = ((fdb->flmap1 >> 16) & 0xff) << 4;
-	const size_t flumap = 4096 - 256 - 4;
+	const size_t flumap = FLUMAP1_OFFSET;
 	size_t sorted[5] = {fcba, fmba, frba, fpsba, flumap};
 
 	qsort(sorted, ARRAY_SIZE(sorted), sizeof(size_t), sort_compare);
@@ -476,6 +538,23 @@ static void dump_frba(const struct frba *frba)
 	}
 }
 
+/* Write the whole buffer to fd, or exit on any error or short write. */
+static void write_or_die(int fd, const void *buf, size_t len)
+{
+	if (write(fd, buf, len) != (ssize_t)len) {
+		perror("Error while writing");
+		exit(EXIT_FAILURE);
+	}
+}
+
+static void close_or_die(int fd)
+{
+	if (close(fd)) {
+		perror("Error while closing file");
+		exit(EXIT_FAILURE);
+	}
+}
+
 static void dump_flashrom_layout(char *image, int size, const char *layout_fname)
 {
 	const struct frba *frba = find_frba(image, size);
@@ -499,12 +578,9 @@ static void dump_flashrom_layout(char *image, int size, const char *layout_fname
 
 		char buf[LAYOUT_LINELEN];
 		snprintf(buf, LAYOUT_LINELEN, "%08x:%08x %s\n", region.base, region.limit, region_names[i].terse);
-		if (write(layout_fd, buf, strlen(buf)) < 0) {
-			perror("Could not write to file");
-			exit(EXIT_FAILURE);
-		}
+		write_or_die(layout_fd, buf, strlen(buf));
 	}
-	close(layout_fd);
+	close_or_die(layout_fd);
 	printf("Wrote layout to %s\n", layout_fname);
 }
 
@@ -714,9 +790,11 @@ static int is_platform_with_100x_series_pch(void)
 	return 0;
 }
 
-static void dump_fcba(const struct fcba *fcba, const struct fpsba *fpsba)
+static void dump_fcba(const char *image, int size, const struct fcba *fcba,
+		      const struct fpsba *fpsba)
 {
 	unsigned int freq;
+	int strap = -1;
 
 	printf("\nFound Component Section\n");
 	printf("FLCOMP     0x%08x\n", fcba->flcomp);
@@ -734,14 +812,21 @@ static void dump_fcba(const struct fcba *fcba, const struct fpsba *fpsba)
 			chipset != CHIPSET_100_200_SERIES_SUNRISE_POINT) {
 		printf("\n  Read eSPI/EC Bus Frequency:          ");
 		if (chipset == CHIPSET_500_600_SERIES_TIGER_ALDER_POINT)
-			freq = (fpsba->pchstrp[22] & 0x38) >> 3;
+			strap = 22;
 		else if (chipset == CHIPSET_800_SERIES_METEOR_LAKE)
-			freq = (fpsba->pchstrp[65] & 0x38) >> 3;
+			strap = 65;
 		else if (chipset == CHIPSET_900_SERIES_PANTHER_LAKE)
-			freq = (fpsba->pchstrp[119] & 0x38) >> 3;
-		else
+			strap = 119;
+
+		if (strap < 0) {
 			freq = (fcba->flcomp >> 17) & 7;
-		decode_espi_frequency(freq);
+			decode_espi_frequency(freq);
+		} else if (pchstrap_in_image(image, size, fpsba, strap)) {
+			freq = (fpsba->pchstrp[strap] & 0x38) >> 3;
+			decode_espi_frequency(freq);
+		} else {
+			printf("unknown (PCHSTRP%d is outside the image)", strap);
+		}
 
 		printf("\n  Quad I/O Read:                       %s",
 			(fcba->flcomp & (1 << 15)) ? "enabled" : "disabled");
@@ -799,7 +884,52 @@ static void dump_fcba(const struct fcba *fcba, const struct fpsba *fpsba)
 	}
 }
 
-static void dump_fpsba(const struct fdbar *fdb, const struct fpsba *fpsba)
+/*
+ * PCH strap word holding the CSME HAP (bit 16) and DCI enable (bit 17)
+ * straps. On ADL its location depends on the PCH, which is identified by
+ * the number of PCH strap words (PSL).
+ */
+struct csme_strap_word {
+	int platform;
+	unsigned int psl;	/* 0 matches any */
+	unsigned int word;
+};
+
+static const struct csme_strap_word csme_strap_words[] = {
+	{ PLATFORM_SKLKBL, 0,   0 },
+	{ PLATFORM_ADL,    70,  0x7c / 4 },	/* ADP-P, ADP-N */
+	{ PLATFORM_ADL,    114, 0xd0 / 4 },	/* ADP-S A0 */
+	{ PLATFORM_ADL,    115, 0xdc / 4 },	/* ADP-S B0, RPL-S */
+};
+
+#define CSME_STRAP_HAP		16
+#define CSME_STRAP_DCI		17
+
+/* Return the PCH strap word holding the CSME straps, -1 if not known */
+static int csme_strap_word(const struct fdbar *fdb)
+{
+	unsigned int psl = (fdb->flmap1 >> 24) & 0xff;
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(csme_strap_words); i++) {
+		const struct csme_strap_word *w = &csme_strap_words[i];
+		if (w->platform == platform && (!w->psl || w->psl == psl))
+			return w->word;
+	}
+	return -1;
+}
+
+static void dump_strap_bit(const char *image, int size, const struct fpsba *fpsba,
+			   const char *name, unsigned int idx, uint32_t mask)
+{
+	if (pchstrap_in_image(image, size, fpsba, idx))
+		printf("%s bit is %sset\n", name, fpsba->pchstrp[idx] & mask ? "" : "not ");
+	else
+		printf("%s bit is unknown (PCHSTRP%u is outside the image)\n", name, idx);
+}
+
+static void dump_fpsba(const char *image, int size, const struct fdbar *fdb,
+		       const struct fpsba *fpsba)
 {
 	unsigned int i;
 	/* SoC Straps, aka PSL, aka ISL */
@@ -810,14 +940,15 @@ static void dump_fpsba(const struct fdbar *fdb, const struct fpsba *fpsba)
 		printf("PCHSTRP%-3u: 0x%08x\n", i, fpsba->pchstrp[i]);
 
 	if (ifd_version >= IFD_VERSION_2) {
-		printf("HAP bit is %sset\n",
-		       fpsba->pchstrp[0] & (1 << 16) ? "" : "not ");
+		int word = csme_strap_word(fdb);
+		if (word >= 0) {
+			dump_strap_bit(image, size, fpsba, "HAP", word, 1u << CSME_STRAP_HAP);
+			dump_strap_bit(image, size, fpsba, "DCI", word, 1u << CSME_STRAP_DCI);
+		}
 	} else if (chipset >= CHIPSET_ICH8 && chipset <= CHIPSET_ICH10) {
-		printf("ICH_MeDisable bit is %sset\n",
-		       fpsba->pchstrp[0] & 1 ? "" : "not ");
+		dump_strap_bit(image, size, fpsba, "ICH_MeDisable", 0, 1);
 	} else {
-		printf("AltMeDisable bit is %sset\n",
-		       fpsba->pchstrp[10] & (1 << 7) ? "" : "not ");
+		dump_strap_bit(image, size, fpsba, "AltMeDisable", 10, 1 << 7);
 	}
 
 	printf("\n");
@@ -853,7 +984,7 @@ static void decode_flmstr(uint32_t flmstr)
 		(flmstr & (1 << wr_shift)) ? "enabled" : "disabled");
 	if (PLATFORM_HAS_10GBE_0_REGION) {
 		printf("  10GbE_0 Write Access:               %s\n",
-			(flmstr & (1 << (wr_shift + 11))) ? "enabled" : "disabled");
+			(flmstr & (1U << (wr_shift + 11))) ? "enabled" : "disabled");
 	}
 	if (PLATFORM_HAS_10GBE_1_REGION) {
 		printf("  10GbE_1 Write Access:               %s\n",
@@ -878,7 +1009,7 @@ static void decode_flmstr(uint32_t flmstr)
 		(flmstr & (1 << rd_shift)) ? "enabled" : "disabled");
 	if (PLATFORM_HAS_10GBE_0_REGION) {
 		printf("  10GbE_0 Read Access:                %s\n",
-			(flmstr & (1 << (rd_shift + 11))) ? "enabled" : "disabled");
+			(flmstr & (1U << (rd_shift + 11))) ? "enabled" : "disabled");
 	}
 	if (PLATFORM_HAS_10GBE_1_REGION) {
 		printf("  10GbE_1 Read Access:                %s\n",
@@ -990,8 +1121,7 @@ static void dump_vscc(uint32_t vscc)
 static void dump_vtba(const struct vtba *vtba, int vtl)
 {
 	int i;
-	int max_len = sizeof(struct vtba) / sizeof(struct vscc);
-	int num = (vtl >> 1) < max_len ? (vtl >> 1) : max_len;
+	int num = vtba_num_entries(vtl);
 
 	printf("ME VSCC table:\n");
 	for (i = 0; i < num; i++) {
@@ -1007,7 +1137,7 @@ static void dump_oem(const uint8_t *oem)
 {
 	int i, j;
 	printf("OEM Section:\n");
-	for (i = 0; i < 4; i++) {
+	for (i = 0; i < OEM_DUMP_SIZE / 16; i++) {
 		printf("%02x:", i << 4);
 		for (j = 0; j < 16; j++)
 			printf(" %02x", oem[(i << 4) + j]);
@@ -1023,7 +1153,7 @@ static void dump_fd(char *image, int size)
 		exit(EXIT_FAILURE);
 
 	printf("%s", is_platform_with_pch() ? "PCH" : "ICH");
-	printf(" Revision: %s\n", ich_chipset_names[chipset]);
+	printf(" Revision: %s\n", chipset_name(chipset));
 	printf("FLMAP0:    0x%08x\n", fdb->flmap0);
 	if (!is_platform_with_100x_series_pch())
 		printf("  NR:      %d\n", (fdb->flmap0 >> 24) & 7);
@@ -1054,16 +1184,26 @@ static void dump_fd(char *image, int size)
 	}
 
 	char *flumap = find_flumap(image, size);
+	if (!flumap) {
+		fprintf(stderr, "Image is too small to contain FLUMAP1\n");
+		exit(EXIT_FAILURE);
+	}
 	uint32_t flumap1 = *(uint32_t *)flumap;
 	printf("FLUMAP1:   0x%08x\n", flumap1);
 	printf("  Intel ME VSCC Table Length (VTL):        %d\n",
 		(flumap1 >> 8) & 0xff);
 	printf("  Intel ME VSCC Table Base Address (VTBA): 0x%06x\n\n",
 		(flumap1 & 0xff) << 4);
-	dump_vtba((struct vtba *)
-			(image + ((flumap1 & 0xff) << 4)),
-			(flumap1 >> 8) & 0xff);
-	dump_oem((const uint8_t *)image + 0xf00);
+	const struct vtba *vtba = find_vtba(image, size);
+	if (vtba)
+		dump_vtba(vtba, (flumap1 >> 8) & 0xff);
+	else
+		printf("ME VSCC table is outside the image\n\n");
+	const uint8_t *oem = find_oem(image, size);
+	if (oem)
+		dump_oem(oem);
+	else
+		printf("OEM section is outside the image\n\n");
 
 	const struct frba *frba = find_frba(image, size);
 	const struct fcba *fcba = find_fcba(image, size);
@@ -1073,8 +1213,8 @@ static void dump_fd(char *image, int size)
 
 	if (frba && fcba && fpsba && fmba && fmsba) {
 		dump_frba(frba);
-		dump_fcba(fcba, fpsba);
-		dump_fpsba(fdb, fpsba);
+		dump_fcba(image, size, fcba, fpsba);
+		dump_fpsba(image, size, fdb, fpsba);
 		dump_fmba(fmba);
 		dump_fmsba(fmsba);
 	} else {
@@ -1119,10 +1259,7 @@ static void create_fmap_template(char *image, int size, const char *layout_fname
 	char buf[LAYOUT_LINELEN];
 
 	snprintf(buf, LAYOUT_LINELEN, "FLASH 0x%X {\n", flash_size);
-	if (write(layout_fd, buf, strlen(buf)) < 0) {
-		perror("Could not write to file");
-		exit(EXIT_FAILURE);
-	}
+	write_or_die(layout_fd, buf, strlen(buf));
 
 	/* fmaptool requires regions in .fmd to be sorted by base address. */
 	int count_regions = 0;
@@ -1161,18 +1298,12 @@ static void create_fmap_template(char *image, int size, const char *layout_fname
 
 		snprintf(buf, LAYOUT_LINELEN, "\t%s@0x%X 0x%X\n",
 			 region_names[region.type].fmapname, region.base, region.size);
-		if (write(layout_fd, buf, strlen(buf)) < 0) {
-			perror("Could not write to file");
-			exit(EXIT_FAILURE);
-		}
+		write_or_die(layout_fd, buf, strlen(buf));
 	}
 
-	if (write(layout_fd, "}\n", 2) < 0) {
-		perror("Could not write to file");
-		exit(EXIT_FAILURE);
-	}
+	write_or_die(layout_fd, "}\n", 2);
 
-	close(layout_fd);
+	close_or_die(layout_fd);
 	printf("Wrote IFD flashmap to %s\n", layout_fname);
 }
 
@@ -1189,6 +1320,11 @@ static void write_regions(char *image, int size)
 		dump_region(i, frba);
 		if (region.size > 0) {
 			int region_fd;
+			if (!in_image(region.base, region.size, size)) {
+				fprintf(stderr, "Region %s is outside the image\n",
+					region_name(i));
+				exit(EXIT_FAILURE);
+			}
 			region_fd = open(region_names[i].filename,
 					 O_WRONLY | O_CREAT | O_TRUNC | O_BINARY,
 					 S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
@@ -1196,9 +1332,8 @@ static void write_regions(char *image, int size)
 				perror("Error while trying to open file");
 				exit(EXIT_FAILURE);
 			}
-			if (write(region_fd, image + region.base, region.size) != region.size)
-				perror("Error while writing");
-			close(region_fd);
+			write_or_die(region_fd, image + region.base, region.size);
+			close_or_die(region_fd);
 		}
 	}
 }
@@ -1244,6 +1379,17 @@ static void validate_layout(char *image, int size)
 					continue;
 				}
 			}
+			if (i == REGION_ME) {
+				/*
+				 * FMAP SI_ME may span IFD me + devexp2 (unused space) so these two
+				 * regions might not be exactly the same. A better check is for IFD
+				 * me region to be a subset of FMAP SI_ME and have the same base.
+				 */
+				if ((uint)region.base == area->offset &&
+				    (uint)region.size <= area->size) {
+					continue;
+				}
+			}
 			printf("Region mismatch between %s and %s\n", region_names[i].terse, area->name);
 			printf(" Descriptor region %s:\n", region_names[i].terse);
 			printf("  offset: 0x%08x\n", region.base);
@@ -1275,9 +1421,8 @@ static void write_image(const char *filename, char *image, int size)
 		perror("Error while trying to open file");
 		exit(EXIT_FAILURE);
 	}
-	if (write(new_fd, image, size) != size)
-		perror("Error while writing");
-	close(new_fd);
+	write_or_die(new_fd, image, size);
+	close_or_die(new_fd);
 }
 
 static void set_spi_frequency(const char *filename, char *image, int size,
@@ -1691,12 +1836,14 @@ static void disable_gpr0(const char *filename, char *image, int size)
 		fprintf(stderr, "Disabling GPR0 not supported on this platform\n");
 		exit(EXIT_FAILURE);
 	}
+	require_pchstrap(image, size, fpsba, gpr0_offset);
 
 	union gprd reg;
 	/* If bit 31 is set then GPR0 protection is enable */
 	reg.value = fpsba->pchstrp[gpr0_offset];
 	if (!reg.data.write_protect_en) {
 		printf("GPR0 protection is already disabled\n");
+		write_image(filename, image, size);
 		return;
 	}
 
@@ -1720,20 +1867,30 @@ static void disable_gpr0(const char *filename, char *image, int size)
  *   |              |              |-> FITC
  *   |              |              |     | -> FITC Offset
  *   |              |              |     | -> FITC Length
+ *
+ * avail is the number of bytes in the image after the FPT header.
  */
-static int parse_fitc_table(struct cse_fpt *fpt, uint32_t *offset,
+static int parse_fitc_table(struct cse_fpt *fpt, int avail, uint32_t *offset,
 		 size_t *size)
 {
 	size_t num_part_header = fpt->count;
-	/* Move to the next structure which is FPT sub-partition entries */
-	struct cse_fpt_sub_part *fpt_sub_part = (struct cse_fpt_sub_part *)(fpt + 1);
+	/* The sub-partition entries follow the FPT header. */
+	const char *entries = (const char *)(fpt + 1);
 	for (size_t index = 0; index < num_part_header; index++) {
+		const size_t entry_off = index * sizeof(struct cse_fpt_sub_part);
+		/* Only read the fields of the entry that are within the image. */
+		if (!in_image(entry_off, offsetof(struct cse_fpt_sub_part, reserved_1), avail))
+			return -1;
+		const struct cse_fpt_sub_part *fpt_sub_part =
+			(const struct cse_fpt_sub_part *)(entries + entry_off);
 		if (!strncmp(fpt_sub_part->signature, "FITC", 4)) {
+			if (!in_image(entry_off, offsetof(struct cse_fpt_sub_part, reserved_2),
+				      avail))
+				return -1;
 			*offset = fpt_sub_part->offset;
 			*size = fpt_sub_part->length;
 			return 0;
 		}
-		fpt_sub_part++;
 	}
 
 	return -1;
@@ -1766,23 +1923,31 @@ static int calculate_gpr0_range(char *image, int size,
 		fprintf(stderr, "Unsupported platform\n");
 		exit(EXIT_FAILURE);
 	}
-	const uint32_t *data_part_offset_ptr = (uint32_t *)(image + cse_region_start +
-							    cse_data_offset);
-	if (!PTR_IN_RANGE(data_part_offset_ptr, image, size)) {
-		fprintf(stderr, "Data part offset %d exceeds image size %d\n",
-			cse_region_start + cse_data_offset, size);
+	const uint32_t data_part_offset_off = cse_region_start + cse_data_offset;
+	if (!in_image(data_part_offset_off, sizeof(uint32_t), size)) {
+		fprintf(stderr, "Data part offset %u exceeds image size %d\n",
+			data_part_offset_off, size);
 		return -1;
 	}
-	uint32_t data_part_offset = *data_part_offset_ptr;
+	uint32_t data_part_offset = *(const uint32_t *)(image + data_part_offset_off);
+
+	/* The FPT has to be within the ME region. */
+	if (data_part_offset > (uint32_t)region.size ||
+	    sizeof(struct cse_fpt) > (uint32_t)region.size - data_part_offset) {
+		fprintf(stderr, "FPT offset 0x%x is outside the %s region\n",
+			data_part_offset, region_name(REGION_ME));
+		return -1;
+	}
 
 	/* Start reading the CSE Data Partition Table, also known as FPT */
 	uint32_t data_part_start = data_part_offset + cse_region_start;
-	struct cse_fpt *fpt = (struct cse_fpt *)(image + data_part_start);
-	if (!PTR_IN_RANGE(fpt, image, size)) {
-		fprintf(stderr, "FPT offset %d exceeds image size %d\n",
+	if (!in_image(data_part_start, sizeof(struct cse_fpt), size)) {
+		fprintf(stderr, "FPT offset %u exceeds image size %d\n",
 			data_part_start, size);
 		return -1;
 	}
+	struct cse_fpt *fpt = (struct cse_fpt *)(image + data_part_start);
+	const int avail = size - data_part_start - sizeof(*fpt);
 
 	uint32_t fitc_region_start = 0;
 	size_t fitc_region_size = 0;
@@ -1790,7 +1955,7 @@ static int calculate_gpr0_range(char *image, int size,
 	 * FPT holds entry for own FPT data structure also bunch of sub-partitions.
 	 * `FITC` is one of such sub-partition entry.
 	 */
-	if (parse_fitc_table(fpt, &fitc_region_start, &fitc_region_size) < 0) {
+	if (parse_fitc_table(fpt, avail, &fitc_region_start, &fitc_region_size) < 0) {
 		fprintf(stderr, "Unable to find FITC entry\n");
 		return -1;
 	}
@@ -1835,6 +2000,7 @@ static void enable_gpr0(const char *filename, char *image, int size)
 		fprintf(stderr, "Enabling GPR0 not supported on this platform\n");
 		exit(EXIT_FAILURE);
 	}
+	require_pchstrap(image, size, fpsba, gpr0_offset);
 
 	union gprd reg;
 	/* If bit 31 is set then GPR0 protection is enable */
@@ -1842,6 +2008,7 @@ static void enable_gpr0(const char *filename, char *image, int size)
 	if (reg.data.write_protect_en) {
 		printf("GPR0 protection is already enabled\n");
 		print_gpr0_range(reg);
+		write_image(filename, image, size);
 		return;
 	}
 
@@ -1865,6 +2032,8 @@ static void is_gpr0_protected(char *image, int size)
 		fprintf(stderr, "Checking GPR0 not supported on this platform\n");
 		exit(EXIT_FAILURE);
 	}
+	require_pchstrap(image, size, fpsba, gpr0_offset);
+
 	union gprd reg;
 	union gprd enabled_gprd = get_enabled_gprd(image, size);
 	reg.value = fpsba->pchstrp[gpr0_offset];
@@ -1880,8 +2049,8 @@ static void is_gpr0_protected(char *image, int size)
 	print_gpr0_range(reg);
 }
 
-static void set_pchstrap(struct fpsba *fpsba, const struct fdbar *fdb, const int strap,
-			const unsigned int value)
+static void set_pchstrap(struct fpsba *fpsba, const struct fdbar *fdb,
+			 const unsigned int strap, const unsigned int value)
 {
 	if (!fpsba || !fdb) {
 		fprintf(stderr, "Internal error\n");
@@ -1889,27 +2058,45 @@ static void set_pchstrap(struct fpsba *fpsba, const struct fdbar *fdb, const int
 	}
 
 	/* SoC Strap, aka PSL, aka ISL */
-	int SS = (fdb->flmap1 >> 24) & 0xff;
+	unsigned int SS = (fdb->flmap1 >> 24) & 0xff;
 	if (strap >= SS) {
-		fprintf(stderr, "Strap index %d out of range (max: %d)\n", strap, SS);
+		fprintf(stderr, "Strap index %u out of range (max: %u)\n", strap, SS);
 		exit(EXIT_FAILURE);
 	}
 	fpsba->pchstrp[strap] = value;
 }
 
+/* Set/clear the specified PCH strap */
+static void pchstrap_set(struct fpsba *fpsba, unsigned word, unsigned bit, bool val)
+{
+	if (val)
+		fpsba->pchstrp[word] |= (1u << bit);
+	else
+		fpsba->pchstrp[word] &= ~(1u << bit);
+}
+
 /* Set the AltMeDisable (or HAP for >= IFD_VERSION_2) */
-static void fpsba_set_altmedisable(struct fpsba *fpsba, struct fmsba *fmsba, bool altmedisable)
+static void fpsba_set_altmedisable(const char *image, int size, const struct fdbar *fdb,
+				   struct fpsba *fpsba, struct fmsba *fmsba, bool altmedisable)
 {
 	if (ifd_version >= IFD_VERSION_2) {
+		int word = csme_strap_word(fdb);
+		if (word < 0) {
+			fprintf(stderr, "HAP bit location not known for platform\n");
+			exit(EXIT_FAILURE);
+		}
+		require_pchstrap(image, size, fpsba, word);
 		printf("%sting the HAP bit to %s Intel ME...\n",
 			altmedisable ? "Set" : "Unset",
 			altmedisable ? "disable" : "enable");
-		if (altmedisable)
-			fpsba->pchstrp[0] |= (1 << 16);
-		else
-			fpsba->pchstrp[0] &= ~(1 << 16);
+		pchstrap_set(fpsba, word, CSME_STRAP_HAP, altmedisable);
 	} else {
 		if (chipset >= CHIPSET_ICH8 && chipset <= CHIPSET_ICH10) {
+			require_pchstrap(image, size, fpsba, 0);
+			if (!fmsba) {
+				fprintf(stderr, "FMSBA is outside the image\n");
+				exit(EXIT_FAILURE);
+			}
 			printf("%sting the ICH_MeDisable, MCH_MeDisable, "
 			       "and MCH_AltMeDisable to %s Intel ME...\n",
 			       altmedisable ? "Set" : "Unset",
@@ -1927,6 +2114,7 @@ static void fpsba_set_altmedisable(struct fpsba *fpsba, struct fmsba *fmsba, boo
 				fpsba->pchstrp[0] &= ~1;
 			}
 		} else {
+			require_pchstrap(image, size, fpsba, 10);
 			printf("%sting the AltMeDisable to %s Intel ME...\n",
 				altmedisable ? "Set" : "Unset",
 				altmedisable ? "disable" : "enable");
@@ -1936,6 +2124,19 @@ static void fpsba_set_altmedisable(struct fpsba *fpsba, struct fmsba *fmsba, boo
 				fpsba->pchstrp[10] &= ~(1 << 7);
 		}
 	}
+}
+
+static void fpsba_set_dcienable(const char *image, int size, const struct fdbar *fdb,
+				struct fpsba *fpsba, bool dcienable)
+{
+	int word = csme_strap_word(fdb);
+	if (word < 0) {
+		fprintf(stderr, "DCI enable bit location not known for platform\n");
+		exit(EXIT_FAILURE);
+	}
+	require_pchstrap(image, size, fpsba, word);
+	printf("%sting the DCI enable bit...\n", dcienable ? "Set" : "Unset");
+	pchstrap_set(fpsba, word, CSME_STRAP_DCI, dcienable);
 }
 
 static void inject_region(const char *filename, char *image, int size,
@@ -1962,17 +2163,18 @@ static void inject_region(const char *filename, char *image, int size,
 		perror("Could not stat file");
 		exit(EXIT_FAILURE);
 	}
-	int region_size = buf.st_size;
+	printf("File %s is %lld bytes\n", region_fname, (long long)buf.st_size);
 
-	printf("File %s is %d bytes\n", region_fname, region_size);
-
-	if (region_size > region.size) {
-		fprintf(stderr, "Region %s is %d(0x%x) bytes. File is %d(0x%x)"
+	/* Compare before truncating the size to int. */
+	if (buf.st_size > region.size) {
+		fprintf(stderr, "Region %s is %d(0x%x) bytes. File is %lld(0x%llx)"
 				" bytes. Not injecting.\n",
 				region_name(region_type), region.size,
-				region.size, region_size, region_size);
+				region.size, (long long)buf.st_size,
+				(unsigned long long)buf.st_size);
 		exit(EXIT_FAILURE);
 	}
+	int region_size = buf.st_size;
 
 	int offset = 0;
 	if ((region_type == 1) && (region_size < region.size)) {
@@ -1981,7 +2183,6 @@ static void inject_region(const char *filename, char *image, int size,
 				region_name(region_type), region.size,
 				region.size, region_size, region_size);
 		offset = region.size - region_size;
-		memset(image + region.base, 0xff, offset);
 	}
 
 	if (size < region.base + offset + region_size) {
@@ -1989,6 +2190,9 @@ static void inject_region(const char *filename, char *image, int size,
 			size, region.base + offset + region_size);
 		exit(EXIT_FAILURE);
 	}
+
+	if (offset)
+		memset(image + region.base, 0xff, offset);
 
 	if (read(region_fd, image + region.base + offset, region_size) != region_size) {
 		perror("Could not read file");
@@ -2002,10 +2206,14 @@ static void inject_region(const char *filename, char *image, int size,
 	write_image(filename, image, size);
 }
 
-static unsigned int next_pow2(unsigned int x)
+/*
+ * Return the smallest power of 2 above x, or 0 if x is not positive or the
+ * result does not fit in int.
+ */
+static int next_pow2(int x)
 {
-	unsigned int y = 1;
-	if (x == 0)
+	int y = 1;
+	if (x <= 0 || x > INT_MAX / 2)
 		return 0;
 	while (y <= x)
 		y = y << 1;
@@ -2131,7 +2339,12 @@ static void new_layout(const char *filename, char *image, int size,
 		printf("    Only the descriptor will be modified\n");
 		new_extent = size;
 	} else {
-		new_extent = next_pow2(new_extent - 1);
+		/* new_extent is the highest inclusive limit, so new_extent + 1 bytes are needed. */
+		new_extent = next_pow2(new_extent);
+		if (new_extent == 0) {
+			fprintf(stderr, "Invalid size of the new image\n");
+			exit(EXIT_FAILURE);
+		}
 		if (new_extent != size) {
 			printf("The image has changed in size.\n");
 			printf("The old image is %d bytes.\n", size);
@@ -2141,6 +2354,10 @@ static void new_layout(const char *filename, char *image, int size,
 
 	/* copy regions to a new image */
 	new_image = malloc(new_extent);
+	if (!new_image) {
+		fprintf(stderr, "Out of memory\n");
+		exit(EXIT_FAILURE);
+	}
 	memset(new_image, 0xff, new_extent);
 	for (i = 0; i < max_regions; i++) {
 		int copy_size = new_regions[i].size;
@@ -2176,9 +2393,17 @@ static void new_layout(const char *filename, char *image, int size,
 		printf("     to %08x+%08x:%08x (%10d)\n", new->base,
 				offset_new, new->limit, new->size);
 
-		memcpy(new_image + new->base + offset_new,
-				image + current->base + offset_current,
-				copy_size);
+		if (copy_size == 0)
+			continue;
+
+		/* Check the destination before forming a pointer to it. */
+		const long long dst = (long long)new->base + offset_new;
+		if (dst < 0 || !in_image(dst, copy_size, new_extent)) {
+			fprintf(stderr, "Region %s does not fit in the new image\n",
+				region_name(i));
+			exit(EXIT_FAILURE);
+		}
+		memcpy(new_image + dst, image + current->base + offset_current, copy_size);
 	}
 
 	/* update new descriptor regions */
@@ -2245,6 +2470,7 @@ static void print_usage(const char *name)
 	       "   -c | --gpr0-status                    Checking GPR0 (Global Protected Range) register status\n"
 	       "   -M | --altmedisable <0|1>             Set the MeDisable and AltMeDisable (or HAP for skylake or newer platform)\n"
 	       "                                         bits to disable ME\n"
+	       "   --dcienable <0|1>                     Set the DCI enable bit\n"
 	       "   -p | --platform                       Add platform-specific quirks\n"
 	       "                                         adl    - Alder Lake\n"
 	       "                                         aplk   - Apollo Lake\n"
@@ -2274,6 +2500,11 @@ static void print_usage(const char *name)
 	       "\n");
 }
 
+/* getopt_long() values of long-only options */
+enum {
+	LONGOPT_DCIENABLE = 0x100,
+};
+
 int main(int argc, char *argv[])
 {
 	int opt, option_index = 0;
@@ -2281,6 +2512,7 @@ int main(int argc, char *argv[])
 	int mode_em100 = 0, mode_locked = 0, mode_unlocked = 0, mode_validate = 0;
 	int mode_layout = 0, mode_newlayout = 0, mode_density = 0, mode_setstrap = 0;
 	int mode_read = 0, mode_altmedisable = 0, altmedisable = 0, mode_fmap_template = 0;
+	int mode_dcienable = 0, dcienable = 0;
 	int mode_gpr0_disable = 0, mode_gpr0_enable = 0, mode_gpr0_status = 0;
 	int mode_settopswapsize = 0;
 	char *region_type_string = NULL, *region_fname = NULL, *layout_fname = NULL;
@@ -2303,6 +2535,7 @@ int main(int argc, char *argv[])
 		{"density", 1, NULL, 'D'},
 		{"chip", 1, NULL, 'C'},
 		{"altmedisable", 1, NULL, 'M'},
+		{"dcienable", 1, NULL, LONGOPT_DCIENABLE},
 		{"em100", 0, NULL, 'e'},
 		{"lock", 0, NULL, 'l'},
 		{"read", 0, NULL, 'r'},
@@ -2581,6 +2814,15 @@ int main(int argc, char *argv[])
 			print_version();
 			exit(EXIT_SUCCESS);
 			break;
+		case LONGOPT_DCIENABLE:
+			mode_dcienable = 1;
+			dcienable = strtol(optarg, NULL, 0);
+			if (dcienable > 1) {
+				fprintf(stderr, "error: Illegal value\n");
+				fprintf(stderr, "run '%s -h' for usage\n", argv[0]);
+				exit(EXIT_FAILURE);
+			}
+			break;
 		case 'h':
 		case '?':
 			print_usage(argv[0]);
@@ -2596,7 +2838,7 @@ int main(int argc, char *argv[])
 	if ((mode_dump + mode_layout + mode_fmap_template + mode_extract + mode_inject +
 			mode_setstrap + mode_settopswapsize + mode_newlayout + (mode_spifreq | mode_em100 |
 			mode_unlocked | mode_locked) + mode_altmedisable + mode_validate +
-			(mode_gpr0_disable | mode_gpr0_enable) + mode_gpr0_status) > 1) {
+			(mode_gpr0_disable | mode_gpr0_enable) + mode_gpr0_status + mode_dcienable) > 1) {
 		fprintf(stderr, "You may not specify more than one mode.\n\n");
 		fprintf(stderr, "run '%s -h' for usage\n", argv[0]);
 		exit(EXIT_FAILURE);
@@ -2604,7 +2846,7 @@ int main(int argc, char *argv[])
 
 	if ((mode_dump + mode_layout + mode_fmap_template + mode_extract + mode_inject +
 			mode_setstrap + mode_settopswapsize + mode_newlayout + mode_spifreq + mode_em100 +
-			mode_locked + mode_unlocked + mode_density + mode_altmedisable +
+			mode_locked + mode_unlocked + mode_density + mode_altmedisable + mode_dcienable +
 			mode_validate + (mode_gpr0_disable | mode_gpr0_enable) + mode_gpr0_status) == 0) {
 		fprintf(stderr, "You need to specify a mode.\n\n");
 		fprintf(stderr, "run '%s -h' for usage\n", argv[0]);
@@ -2629,6 +2871,12 @@ int main(int argc, char *argv[])
 	struct stat buf;
 	if (fstat(bios_fd, &buf) == -1) {
 		perror("Could not stat file");
+		exit(EXIT_FAILURE);
+	}
+	/* The image size is stored in an int. */
+	if (buf.st_size > INT_MAX) {
+		fprintf(stderr, "File %s is %lld bytes, larger than %d bytes\n",
+			filename, (long long)buf.st_size, INT_MAX);
 		exit(EXIT_FAILURE);
 	}
 	int size = buf.st_size;
@@ -2720,6 +2968,11 @@ int main(int argc, char *argv[])
 		uint32_t top_swap_size_offset = 0;
 		switch (platform) {
 		case PLATFORM_ADL:
+			if (!fpsba) {
+				fprintf(stderr, "FPSBA is outside the image\n");
+				exit(EXIT_FAILURE);
+			}
+			require_pchstrap(image, size, fpsba, 0xd0 / 4);
 			// fixed bits for ADL-P / ADL-N
 			if (fpsba->pchstrp[0xd0 / 4] == 0x00000300) {
 				// fixed bits for ADL-P
@@ -2767,6 +3020,10 @@ int main(int argc, char *argv[])
 	if (mode_setstrap) {
 		struct fpsba *fpsba = find_fpsba(image, size);
 		const struct fdbar *fdb = find_fd(image, size);
+		if (!fpsba) {
+			fprintf(stderr, "FPSBA is outside the image\n");
+			exit(EXIT_FAILURE);
+		}
 		set_pchstrap(fpsba, fdb, pchstrap, value);
 		write_image(new_filename, image, size);
 	}
@@ -2774,7 +3031,22 @@ int main(int argc, char *argv[])
 	if (mode_altmedisable) {
 		struct fpsba *fpsba = find_fpsba(image, size);
 		struct fmsba *fmsba = find_fmsba(image, size);
-		fpsba_set_altmedisable(fpsba, fmsba, altmedisable);
+		if (!fpsba) {
+			fprintf(stderr, "FPSBA is outside the image\n");
+			exit(EXIT_FAILURE);
+		}
+		fpsba_set_altmedisable(image, size, find_fd(image, size), fpsba, fmsba,
+				       altmedisable);
+		write_image(new_filename, image, size);
+	}
+
+	if (mode_dcienable) {
+		struct fpsba *fpsba = find_fpsba(image, size);
+		if (!fpsba) {
+			fprintf(stderr, "FPSBA is outside the image\n");
+			exit(EXIT_FAILURE);
+		}
+		fpsba_set_dcienable(image, size, find_fd(image, size), fpsba, dcienable);
 		write_image(new_filename, image, size);
 	}
 

@@ -62,10 +62,10 @@ bool fetch_pre_rbp_data(struct boot_policy_manifest *bpm_info)
 		if (fit_data) {
 			memcpy((void *)(bpm_info->txe_hash), fit_data,
 				sizeof(bpm_info->txe_hash));
-			printk(BIOS_DEBUG, "TXE Hash: %hhn\n", bpm_info->txe_hash);
+			printk(BIOS_DEBUG, "TXE Hash:\n");
 			hexdump((void *)bpm_info->txe_hash, SHA256_DIGEST_SIZE);
 
-			tpm_extend_pcr(0, TPM_ALG_SHA256, bpm_info->txe_hash,
+			tpm_extend_pcr(0, VB2_HASH_SHA256, bpm_info->txe_hash,
 				SHA256_DIGEST_SIZE, "TXE");
 		}
 
@@ -75,10 +75,10 @@ bool fetch_pre_rbp_data(struct boot_policy_manifest *bpm_info)
 		if (fit_data) {
 			memcpy((void *)(bpm_info->ibbl_hash), fit_data,
 				sizeof(bpm_info->ibbl_hash));
-			printk(BIOS_DEBUG, "IBBL Hash: %hhn\n", bpm_info->ibbl_hash);
+			printk(BIOS_DEBUG, "IBBL Hash:\n");
 			hexdump((void *)bpm_info->ibbl_hash, SHA256_DIGEST_SIZE);
 
-			tpm_extend_pcr(0, TPM_ALG_SHA256, bpm_info->ibbl_hash,
+			tpm_extend_pcr(0, VB2_HASH_SHA256, bpm_info->ibbl_hash,
 			SHA256_DIGEST_SIZE, "IBBL");
 
 		}
@@ -104,10 +104,10 @@ void fetch_post_rbp_data(struct boot_policy_manifest *bpm_info)
 		if (fit_data) {
 			memcpy((void *)bpm_info->ibb_hash, fit_data,
 				sizeof(bpm_info->ibb_hash));
-			printk(BIOS_DEBUG, "IBB Hash: %hhn\n", bpm_info->ibb_hash);
+			printk(BIOS_DEBUG, "IBB Hash:\n");
 			hexdump((void *)bpm_info->ibb_hash, SHA256_DIGEST_SIZE);
 
-			tpm_extend_pcr(0, TPM_ALG_SHA256, bpm_info->ibb_hash,
+			tpm_extend_pcr(0, VB2_HASH_SHA256, bpm_info->ibb_hash,
 				SHA256_DIGEST_SIZE, "IBBM");
 		}
 	}

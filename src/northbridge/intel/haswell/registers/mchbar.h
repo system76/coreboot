@@ -12,32 +12,60 @@
 #define _MCMAIN_C_X(r, ch, x)		((r) + 0x400 * (ch) + 0x4 * (x))
 #define _MCMAIN_C(r, ch)		((r) + 0x400 * (ch))
 
+#define _PER_CH_BASE			0x3000
+#define _BROADCAST_BASE			0x3600
+
 /* Register definitions */
 
 /* DDR DATA per-channel per-bytelane */
-#define RX_TRAIN_ch_r_b(ch, rank, byte)		_DDRIO_C_R_B(0x0000, ch, rank, byte)
-#define RX_PER_BIT(ch, rank, byte)		_DDRIO_C_R_B(0x0010, ch, rank, byte)
-#define TX_TRAIN_ch_r_b(ch, rank, byte)		_DDRIO_C_R_B(0x0020, ch, rank, byte)
-#define TX_PER_BIT(ch, rank, byte)		_DDRIO_C_R_B(0x0030, ch, rank, byte)
+#define RX_TRAIN_RANK(ch, rank, byte)		_DDRIO_C_R_B(0x0000, ch, rank, byte)
+#define RX_PER_BIT_RANK(ch, rank, byte)		_DDRIO_C_R_B(0x0010, ch, rank, byte)
+#define TX_TRAIN_RANK(ch, rank, byte)		_DDRIO_C_R_B(0x0020, ch, rank, byte)
+#define TX_PER_BIT_RANK(ch, rank, byte)		_DDRIO_C_R_B(0x0030, ch, rank, byte)
 
-#define RX_OFFSET_VDQ(ch, byte)			_DDRIO_C_R_B(0x004c, ch, 0, byte)
+#define RCOMP_DATA_1(ch, byte)			_DDRIO_C_R_B(0x0044, ch, 0, byte)
+#define DATA_TX_XTALK(ch, byte)			_DDRIO_C_R_B(0x0048, ch, 0, byte)
+#define RX_OFFSET_VDQ_HSW(ch, byte)		_DDRIO_C_R_B(0x004c, ch, 0, byte)
+#define RX_OFFSET_VDQ_BDW(ch, rank, byte)	_DDRIO_C_R_B(0x0050, ch, rank, byte)
 
-#define DDR_DATA_TRAIN_FEEDBACK(ch, byte)	_DDRIO_C_R_B(0x0054, ch, 0, byte)
-
-#define DDR_DATA_OFFSET_COMP_ch_b(ch, byte)	_DDRIO_C_R_B(0x005c, ch, 0, byte)
-#define DQ_CONTROL_1(ch, byte)			_DDRIO_C_R_B(0x0060, ch, 0, byte)
-#define DQ_CONTROL_2(ch, byte)			_DDRIO_C_R_B(0x0064, ch, 0, byte)
-#define DDR_DATA_OFFSET_TRAIN_ch_b(ch, byte)	_DDRIO_C_R_B(0x0070, ch, 0, byte)
-#define DQ_CONTROL_0(ch, byte)			_DDRIO_C_R_B(0x0074, ch, 0, byte)
+/* These offsets are for Haswell. On Broadwell, add 0xc to get the right values */
+#define _DATA_TRAIN_FEEDBACK_HSW		0x0054
+#define _DATA_OFFSET_COMP_HSW			0x005c
+#define _DATA_CONTROL_1_HSW			0x0060
+#define _DATA_CONTROL_2_HSW			0x0064
+#define _DATA_VREF_CONTROL_HSW			0x0068
+#define _DATA_VSSHI_CONTROL_HSW			0x006c
+#define _DATA_OFFSET_TRAIN_HSW			0x0070
+#define _DATA_CONTROL_0_HSW			0x0074
+#define _DATA_VREF_ADJUST_HSW			0x0078
 
 /* DDR CKE per-channel */
+#define DDR_CKE_ch_CMD_COMP(ch)			_DDRIO_C_R_B(0x1200, ch, 0, 0)
 #define DDR_CKE_ch_CMD_COMP_OFFSET(ch)		_DDRIO_C_R_B(0x1204, ch, 0, 0)
 #define DDR_CKE_ch_CMD_PI_CODING(ch)		_DDRIO_C_R_B(0x1208, ch, 0, 0)
 
+#define DDR_CKE_ch_CTL_COMP(ch)			_DDRIO_C_R_B(0x1210, ch, 0, 0)
+#define DDR_CKE_ch_CTL_COMP_OFFSET(ch)		_DDRIO_C_R_B(0x1214, ch, 0, 0)
+#define DDR_CKE_ch_CTL_PI_CODING(ch)		_DDRIO_C_R_B(0x1218, ch, 0, 0)
 #define DDR_CKE_ch_CTL_CONTROLS(ch)		_DDRIO_C_R_B(0x121c, ch, 0, 0)
 #define DDR_CKE_ch_CTL_RANKS_USED(ch)		_DDRIO_C_R_B(0x1220, ch, 0, 0)
 
+/* CMD North */
+#define DDR_CMD_N_ch_COMP(ch)			_DDRIO_C_R_B(0x1400, ch, 0, 0)
+#define DDR_CMD_N_ch_COMP_OFFSET(ch)		_DDRIO_C_R_B(0x1404, ch, 0, 0)
+#define DDR_CMD_N_ch_PI_CODING(ch)		_DDRIO_C_R_B(0x1408, ch, 0, 0)
+#define DDR_CMD_N_ch_CONTROLS(ch)		_DDRIO_C_R_B(0x140c, ch, 0, 0)
+
+/* CMD South */
+#define DDR_CMD_S_ch_COMP(ch)			_DDRIO_C_R_B(0x1a00, ch, 0, 0)
+#define DDR_CMD_S_ch_COMP_OFFSET(ch)		_DDRIO_C_R_B(0x1a04, ch, 0, 0)
+#define DDR_CMD_S_ch_PI_CODING(ch)		_DDRIO_C_R_B(0x1a08, ch, 0, 0)
+#define DDR_CMD_S_ch_CONTROLS(ch)		_DDRIO_C_R_B(0x1a0c, ch, 0, 0)
+
 /* DDR CTL per-channel */
+#define DDR_CTL_ch_CTL_COMP(ch)			_DDRIO_C_R_B(0x1c10, ch, 0, 0)
+#define DDR_CTL_ch_CTL_COMP_OFFSET(ch)		_DDRIO_C_R_B(0x1c14, ch, 0, 0)
+#define DDR_CTL_ch_CTL_PI_CODING(ch)		_DDRIO_C_R_B(0x1c18, ch, 0, 0)
 #define DDR_CTL_ch_CTL_CONTROLS(ch)		_DDRIO_C_R_B(0x1c1c, ch, 0, 0)
 #define DDR_CTL_ch_CTL_RANKS_USED(ch)		_DDRIO_C_R_B(0x1c20, ch, 0, 0)
 
@@ -51,33 +79,27 @@
 #define DDR_SCRAMBLE_ch(ch)			(0x2000 + 4 * (ch))
 #define DDR_SCRAM_MISC_CONTROL			0x2008
 
-/* DDR DATA per-channel multicast */
-#define DDR_DATA_ch_CONTROL_0(ch)		_DDRIO_C_R_B(0x3074, ch, 0, 0)
-
-/* DDR CMDN/CMDS per-channel (writes go to both CMDN and CMDS fubs) */
+/* DDR CMDN/CMDS per-channel (writes go to both CMDN and CMDS FUBs) */
+#define DDR_CMD_ch_COMP(ch)			_DDRIO_C_R_B(0x3200, ch, 0, 0)
 #define DDR_CMD_ch_COMP_OFFSET(ch)		_DDRIO_C_R_B(0x3204, ch, 0, 0)
 #define DDR_CMD_ch_PI_CODING(ch)		_DDRIO_C_R_B(0x3208, ch, 0, 0)
 #define DDR_CMD_ch_CONTROLS(ch)			_DDRIO_C_R_B(0x320c, ch, 0, 0)
 
-/* DDR CKE/CTL per-channel (writes go to both CKE and CTL fubs) */
+/* DDR CKE/CTL per-channel (writes go to both CKE and CTL FUBs) */
+#define DDR_CKE_CTL_ch_CTL_COMP(ch)		_DDRIO_C_R_B(0x3410, ch, 0, 0)
 #define DDR_CKE_CTL_ch_CTL_COMP_OFFSET(ch)	_DDRIO_C_R_B(0x3414, ch, 0, 0)
 #define DDR_CKE_CTL_ch_CTL_PI_CODING(ch)	_DDRIO_C_R_B(0x3418, ch, 0, 0)
 
 /* DDR DATA broadcast */
-#define DDR_DATA_RX_TRAIN_RANK(rank)		_DDRIO_C_R_B(0x3600, 0, rank, 0)
-#define DDR_DATA_RX_PER_BIT_RANK(rank)		_DDRIO_C_R_B(0x3610, 0, rank, 0)
-#define DDR_DATA_TX_TRAIN_RANK(rank)		_DDRIO_C_R_B(0x3620, 0, rank, 0)
-#define DDR_DATA_TX_PER_BIT_RANK(rank)		_DDRIO_C_R_B(0x3630, 0, rank, 0)
+#define DDR_DATA_RX_TRAIN_RANK(rank)		(_BROADCAST_BASE + RX_TRAIN_RANK(0, rank, 0))
+#define DDR_DATA_RX_PER_BIT_RANK(rank)		(_BROADCAST_BASE + RX_PER_BIT_RANK(0, rank, 0))
+#define DDR_DATA_TX_TRAIN_RANK(rank)		(_BROADCAST_BASE + TX_TRAIN_RANK(0, rank, 0))
+#define DDR_DATA_TX_PER_BIT_RANK(rank)		(_BROADCAST_BASE + TX_PER_BIT_RANK(0, rank, 0))
 
-#define DDR_DATA_RCOMP_DATA_1			0x3644
-#define DDR_DATA_TX_XTALK			0x3648
-#define DDR_DATA_RX_OFFSET_VDQ			0x364c
-#define DDR_DATA_OFFSET_COMP			0x365c
-#define DDR_DATA_CONTROL_1			0x3660
-
-#define DDR_DATA_OFFSET_TRAIN			0x3670
-#define DDR_DATA_CONTROL_0			0x3674
-#define DDR_DATA_VREF_ADJUST			0x3678
+#define DDR_DATA_RCOMP_DATA_1			(_BROADCAST_BASE + RCOMP_DATA_1(0, 0))
+#define DDR_DATA_TX_XTALK			(_BROADCAST_BASE + DATA_TX_XTALK(0, 0))
+#define DDR_DATA_RX_OFFSET_VDQ_HSW		(_BROADCAST_BASE + RX_OFFSET_VDQ_HSW(0, 0))
+#define DDR_DATA_RX_OFFSET_VDQ_BDW(rank)	(_BROADCAST_BASE + RX_OFFSET_VDQ_BDW(0, rank, 0))
 
 /* DDR CMD broadcast */
 #define DDR_CMD_COMP				0x3700
@@ -180,7 +202,8 @@
 
 #define REUT_ch_RANK_LOG_TO_PHYS(ch)		(0x4930 + 4 * (ch)) /* 4 bits per rank */
 
-#define HSW_REUT_ch_SEQ_LOOP_COUNT(ch)		(0x4980 + 4 * (ch)) /* *** only on C0 *** */
+#define REUT_ch_SEQ_LOOP_COUNT_HSW(ch)		(0x4980 + 4 * (ch)) /* *** only on C0 *** */
+#define REUT_ch_SEQ_LOOP_COUNT_BDW(ch)		(0x49a0 + 4 * (ch))
 
 /* MCMAIN broadcast */
 #define MCSCHEDS_CBIT		0x4c20

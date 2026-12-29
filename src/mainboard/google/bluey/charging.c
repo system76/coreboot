@@ -2,8 +2,10 @@
 
 #include "board.h"
 
+#include <bootmode.h>
 #include <delay.h>
 #include <ec/google/chromeec/ec.h>
+#include <fmap.h>
 #include <reset.h>
 #include <soc/addressmap.h>
 #include <soc/adsp.h>
@@ -12,6 +14,7 @@
 #include <soc/pmic_gpio.h>
 #include <soc/qcom_spmi.h>
 #include <soc/qcom_tsens.h>
+#include <string.h>
 #include <timer.h>
 #include <types.h>
 
@@ -21,35 +24,25 @@
 #define SMB1_SLAVE_ID 0x07
 #define SMB2_SLAVE_ID 0x0A
 #define SCHG_CHGR_MAX_FAST_CHARGE_CURRENT_CFG 0x2666
-#define SMB1_CHGR_MAX_FCC_CFG ((SMB1_SLAVE_ID << 16) | SCHG_CHGR_MAX_FAST_CHARGE_CURRENT_CFG)
-#define SMB2_CHGR_MAX_FCC_CFG ((SMB2_SLAVE_ID << 16) | SCHG_CHGR_MAX_FAST_CHARGE_CURRENT_CFG)
 #define SCHG_CHGR_CHARGING_ENABLE_CMD 0x2642
 #define SCHG_TYPE_C_TYPE_C_DEBUG_ACCESS_SNK_CFG 0x2B4A
-#define SMB1_CHGR_CHRG_EN_CMD ((SMB1_SLAVE_ID << 16) | SCHG_CHGR_CHARGING_ENABLE_CMD)
-#define SMB2_CHGR_CHRG_EN_CMD ((SMB2_SLAVE_ID << 16) | SCHG_CHGR_CHARGING_ENABLE_CMD)
 #define SMBx_SCHG_TYPE_C_TYPE_C_DEBUG_ACCESS_SNK_CFG(x) \
-(((x) << 16) | SCHG_TYPE_C_TYPE_C_DEBUG_ACCESS_SNK_CFG)
+SPMI_ADDR(x, SCHG_TYPE_C_TYPE_C_DEBUG_ACCESS_SNK_CFG)
 #define SCHG_TYPE_C_TYPE_C_DEBUG_ACCESS_SRC_CFG 0x2B4C
 #define SMBx_SCHG_TYPE_C_TYPE_C_DEBUG_ACCESS_SRC_CFG(x) \
-(((x) << 16) | SCHG_TYPE_C_TYPE_C_DEBUG_ACCESS_SRC_CFG)
+SPMI_ADDR(x, SCHG_TYPE_C_TYPE_C_DEBUG_ACCESS_SRC_CFG)
 #define SCHG_TYPE_C_SUSPEND_LEGACY_CHARGERS 0x2B90
 #define SMBx_SCHG_TYPE_C_SUSPEND_LEGACY_CHARGERS(x) \
-(((x) << 16) | SCHG_TYPE_C_SUSPEND_LEGACY_CHARGERS)
+SPMI_ADDR(x, SCHG_TYPE_C_SUSPEND_LEGACY_CHARGERS)
 
 #define SCHG_CHGR_PRE_CHARGE_CURRENT_CFG 0x2660
 #define PRE_CHARGE_CURRENT_250MA_STEP_50MA 0x5 /* 50mA * 5 */
-#define SMB1_CHGR_MAX_PRE_CHARGE_CFG ((SMB1_SLAVE_ID << 16) | SCHG_CHGR_PRE_CHARGE_CURRENT_CFG)
-#define SMB2_CHGR_MAX_PRE_CHARGE_CFG ((SMB2_SLAVE_ID << 16) | SCHG_CHGR_PRE_CHARGE_CURRENT_CFG)
 
 #define SCHG_CHGR_STATUS_REG 0x2606
-#define SMB1_CHGR_STATUS_REG ((SMB1_SLAVE_ID << 16) | SCHG_CHGR_STATUS_REG)
-#define SMB2_CHGR_STATUS_REG ((SMB2_SLAVE_ID << 16) | SCHG_CHGR_STATUS_REG)
 #define CHGR_STATUS_MASK 0x07
 #define CHGR_STATUS_FAST_CHARGE 0x03
 
 #define SCHG_CHGR_CHARGING_FCC 0x260A
-#define SMB1_CHGR_CHARGING_FCC ((SMB1_SLAVE_ID << 16) | SCHG_CHGR_CHARGING_FCC)
-#define SMB2_CHGR_CHARGING_FCC ((SMB2_SLAVE_ID << 16) | SCHG_CHGR_CHARGING_FCC)
 
 #define SCHG_CHGR_PSM_CFG 0x27C0
 #define SCHG_CHGR_NORMAL_PSM_MODE 0x0
@@ -78,17 +71,41 @@
 
 /*
  * SDAM15_MEM_061 (SPMI address 0x7E7D) - SetMaxPwrReq_BattSts register
- * Bit 6 - DEAD_BATT_STS
+ * Bit 6 - AVOID_PD_RESET
  */
 #define SDAM15_MEM_061_ADDR	0x7E7D
-#define DEAD_BATT_STS	BIT(6)
+#define AVOID_PD_RESET	BIT(6)
 
 #define SDAM15_CHG_LIMIT_ENABLE_ADDR	0x7E73
 #define SDAM15_TARGET_SOC_ADDR		0x7E75
 #define SDAM15_DELTA_SOC_ADDR		0x7E76
 
-#define BATT_EMPTY_PERCENTAGE		0
-#define BATT_FULL_PERCENTAGE		100
+/*
+ * SDAM15_MEM_038 to SDAM15_MEM_041 (SPMI addresses 0x7E66 - 0x7E69)
+ * store the negotiated USB-C PD contract from miniPD / ADSP.
+ */
+#define SDAM15_PD_DATA_BASE_ADDR	0x7E66
+#define SDAM15_PD_DATA_SIZE		4
+#define PD_SYNC_FMAP_REGION		"RW_PD_SYNC"
+#define PD_SYNC_DATA_MAGIC		0x50445359 /* "PDSY" */
+
+struct pd_sync_sdam_data {
+	uint32_t magic;
+	uint8_t sdam_regs[SDAM15_PD_DATA_SIZE];
+} __packed;
+
+/* Minimum safe SoC (%) for off-mode/low-battery charge limiting; must be well above the
+ * EC critical battery threshold (~5%) so the device can always boot to OS.
+ */
+#define BATT_MIN_CHG_LIMIT_PERCENTAGE 20
+#define BATT_FULL_PERCENTAGE          100
+
+static const uint8_t smb_slave_ids[] = {
+	SMB1_SLAVE_ID,
+	SMB2_SLAVE_ID,
+};
+_Static_assert(CONFIG_MAINBOARD_SMB_COUNT <= ARRAY_SIZE(smb_slave_ids),
+	       "CONFIG_MAINBOARD_SMB_COUNT exceeds smb_slave_ids[]");
 
 enum chg_limit_enable {
 	CHG_LIMIT_DISABLE,
@@ -96,12 +113,11 @@ enum chg_limit_enable {
 };
 
 #define DELAY_CHARGING_APPLET_MS 2000 /* 2sec */
-#define CHARGING_RAIL_STABILIZATION_DELAY_MS 15000 /* 15sec */
-#define LOW_BATTERY_CHARGING_LOOP_EXIT_MS (3 * 60 * 1000) /* 3min */
+#define CHARGING_RAIL_STABILIZATION_DELAY_MS 30000 /* 15sec */
 #define DELAY_CHARGING_ACTIVE_LB_MS 4000 /* 4sec */
 #define AC_DISCONNECT_DEBOUNCE_MS 2000 /* 2sec */
-#define ICURR_READ_RETRY_COUNT 5
-#define ICURR_READ_RETRY_DELAY_MS 100 /* 5 * 100ms = 500ms total window */
+#define ICURR_READ_RETRY_COUNT 10
+#define ICURR_READ_RETRY_DELAY_MS 500 /* 10 * 500ms = 5000ms total window */
 
 enum charging_status {
 	CHRG_DISABLE,
@@ -114,7 +130,7 @@ uint8_t mask;
 uint8_t value;
 } default_sdam_config[] = {
 	{PMIC_PD_NEGOTIATION_FLAG, SKIP_PORT_RESET, 0},
-	{SDAM15_MEM_061_ADDR, DEAD_BATT_STS, 0},
+	{SDAM15_MEM_061_ADDR, AVOID_PD_RESET, 0},
 	{PMIC0_SDAM16_MEM_030, SDAM16_INIT_MASK, (BOOT_REASON_FRESHBOOT << 4) | OS_TYPE_BOOTLOADER},
 #if CONFIG(DAM_SINK_SENSOR_Z1_OPTIMIZATION)
 	{PMIC_SDAM3_PSI_VARIANT_MAJOR, 0xFF, PMIC_PSI_WORKAROUND_ENABLE},
@@ -139,13 +155,13 @@ void init_sdam_config(void)
  */
 bool is_fast_charge_ready(void)
 {
-	int smb1_status1 = spmi_read8_safe(SMB1_CHGR_STATUS_REG);
-	int smb2_status1 = spmi_read8_safe(SMB2_CHGR_STATUS_REG);
-
-	if ((smb1_status1 >= 0 && (smb1_status1 & CHGR_STATUS_MASK) == CHGR_STATUS_FAST_CHARGE) ||
-	    (smb2_status1 >= 0 && (smb2_status1 & CHGR_STATUS_MASK) == CHGR_STATUS_FAST_CHARGE))
-		return true;
-
+	for (size_t i = 0; i < CONFIG_MAINBOARD_SMB_COUNT; i++) {
+		int status = spmi_read8_safe(SPMI_ADDR(smb_slave_ids[i],
+						     SCHG_CHGR_STATUS_REG));
+		if (status >= 0 &&
+		    (status & CHGR_STATUS_MASK) == CHGR_STATUS_FAST_CHARGE)
+			return true;
+	}
 	return false;
 }
 
@@ -178,15 +194,15 @@ static void smb_config_low_power_psm(uint8_t slave_id)
 static void smb_enter_low_power_psm_at_poweroff(void)
 {
 	/* Shutdown: low power sequence */
-	smb_config_low_power_psm(SMB1_SLAVE_ID);
-	smb_config_low_power_psm(SMB2_SLAVE_ID);
+	for (size_t i = 0; i < CONFIG_MAINBOARD_SMB_COUNT; i++)
+		smb_config_low_power_psm(smb_slave_ids[i]);
 }
 
 static void smb_enter_normal_power_psm_at_offmode(void)
 {
 	/* Off-mode: charging sequence */
-	smb_config_normal_psm(SMB1_SLAVE_ID);
-	smb_config_normal_psm(SMB2_SLAVE_ID);
+	for (size_t i = 0; i < CONFIG_MAINBOARD_SMB_COUNT; i++)
+		smb_config_normal_psm(smb_slave_ids[i]);
 }
 
 static int get_battery_icurr_ma(void)
@@ -194,12 +210,12 @@ static int get_battery_icurr_ma(void)
 	int icurr = 0;
 
 	for (int retry = 0; retry < ICURR_READ_RETRY_COUNT; retry++) {
-		/* Read battery i-current value from SMB1 */
-		mdelay(5);
-		icurr = spmi_read8_safe(SMB1_CHGR_CHARGING_FCC);
-		if (icurr <= 0) {
+		/* Read battery i-current value from SMBxxx */
+		for (size_t i = 0; i < CONFIG_MAINBOARD_SMB_COUNT; i++) {
 			mdelay(5);
-			icurr = spmi_read8_safe(SMB2_CHGR_CHARGING_FCC);
+			icurr = spmi_read8_safe(SPMI_ADDR(smb_slave_ids[i], SCHG_CHGR_CHARGING_FCC));
+			if (icurr > 0)
+				break;
 		}
 
 		/* Valid charging current detected */
@@ -214,9 +230,9 @@ static int get_battery_icurr_ma(void)
 		}
 	}
 
-	/* Final safety: if both failed (still negative), treat as 0 */
+	/* Final safety: if failed (still negative) to read SMB registers, treat as 0 */
 	if (icurr < 0) {
-		printk(BIOS_ERR, "Critical: Both SMB registers failed to read.\n");
+		printk(BIOS_ERR, "Critical: Failed to read SMB registers\n");
 		icurr = 0;
 	}
 
@@ -339,7 +355,7 @@ static void indicate_charging_status(void)
  * Input: bool skip_heartbeat - if true then wake immediately after shutdown
  *                              depending upon charger attached state.
  */
-static void chromeec_finalize_and_poweroff(bool skip_heartbeat)
+void chromeec_finalize_and_poweroff(bool skip_heartbeat)
 {
 	/* Turn on the lightbar, as the charging applet may have turned it off */
 	if (CONFIG(EC_GOOGLE_CHROMEEC_LED_CONTROL))
@@ -359,7 +375,6 @@ void launch_charger_applet(enum boot_mode_t boot_mode)
 	static const long charging_enable_timeout_ms = CHARGING_RAIL_STABILIZATION_DELAY_MS;
 	struct stopwatch sw;
 	bool has_crossed_threshold = false;
-	bool has_entered_dead_battery_mode = false;
 	bool skip_heartbeat = false;
 
 	printk(BIOS_INFO, "Inside %s. Initiating charging\n", __func__);
@@ -376,7 +391,7 @@ void launch_charger_applet(enum boot_mode_t boot_mode)
 
 		/* Relying on debounce logic before bailing out */
 		if (detect_ac_unplug_event(true)) {
-			printk(BIOS_INFO, "Issuing power-off due to changer disconnection.\n");
+			printk(BIOS_INFO, "Issuing power-off due to charger disconnection.\n");
 			indicate_charging_status();
 			chromeec_finalize_and_poweroff(skip_heartbeat);
 		}
@@ -402,34 +417,9 @@ void launch_charger_applet(enum boot_mode_t boot_mode)
 	}
 	printk(BIOS_INFO, "Charging ready after %lld ms\n", stopwatch_duration_msecs(&sw));
 
-	static const long low_battery_charging_timeout_ms = LOW_BATTERY_CHARGING_LOOP_EXIT_MS;
-	uint32_t capacity;
-	if (google_chromeec_read_batt_remaining_capacity(&capacity) < 0) {
-		printk(BIOS_WARNING, "Failed to get battery capacity\n");
-		return;
-	}
-	/*
-	 * If the remaining battery is less than
-	 * DEAD_BATT_CHG_THRESHOLD_MAH threshold, enter low-battery
-	 * charging mode and start a timeout timer to come out from dead battery charging
-	 * mode.
-	 */
-	if (capacity <= DEAD_BATT_CHG_THRESHOLD_MAH) {
-		has_entered_dead_battery_mode = true;
-		stopwatch_init_msecs_expire(&sw, low_battery_charging_timeout_ms);
-	}
-
 	do {
 		/* Add static delay before reading the charging applet pre-requisites */
 		mdelay(DELAY_CHARGING_APPLET_MS);
-
-		if (has_entered_dead_battery_mode) {
-			if (stopwatch_expired(&sw)) {
-				printk(BIOS_INFO, "Issuing power-off to come out from"
-						" dead battery charging mode.\n");
-				google_chromeec_ap_poweroff();
-			}
-		}
 
 		/*
 		 * Issue a shutdown if not charging.
@@ -473,9 +463,11 @@ void configure_parallel_charging(void)
 	if (!CONFIG(MAINBOARD_SUPPORTS_PARALLEL_CHARGING))
 		return;
 
+	bool level = CONFIG(MAINBOARD_PARALLEL_CHARGING_ACTIVE_LOW);
+
 	printk(BIOS_INFO, "Configure parallel charging support\n");
-	pmic_gpio_output(PMIC_F_SLAVE_ID, PMIC_F_GPIO_07, true);
-	pmic_gpio_output(PMIC_F_SLAVE_ID, PMIC_F_GPIO_09, true);
+	pmic_gpio_output(PMIC_F_SLAVE_ID, PMIC_F_GPIO_07, level);
+	pmic_gpio_output(PMIC_F_SLAVE_ID, PMIC_F_GPIO_09, level);
 }
 
 /*
@@ -500,7 +492,7 @@ void configure_debug_access_port(void)
  */
 void configure_parallel_charging_late(void)
 {
-	if (!CONFIG(MAINBOARD_SUPPORTS_PARALLEL_CHARGING))
+	if (!CONFIG(MAINBOARD_PARALLEL_CHARGING_ACTIVE_LOW))
 		return;
 
 	gpio_output(GPIO_PARALLEL_CHARGING_CFG, 1);
@@ -511,17 +503,20 @@ void configure_parallel_charging_late(void)
  */
 void enable_slow_battery_charging(void)
 {
-	/* Configure FCC and enable charging */
 	printk(BIOS_INFO, "Use slow charging without fast charge support\n");
-	spmi_write8(SMB1_CHGR_MAX_FCC_CFG, FCC_3A_STEP_50MA);
-	spmi_write8(SMB2_CHGR_MAX_FCC_CFG, FCC_3A_STEP_50MA);
+	for (size_t i = 0; i < CONFIG_MAINBOARD_SMB_COUNT; i++) {
+		uint8_t sid = smb_slave_ids[i];
+		/* Configure FCC and enable charging */
+		spmi_write8(SPMI_ADDR(sid, SCHG_CHGR_MAX_FAST_CHARGE_CURRENT_CFG),
+			    FCC_3A_STEP_50MA);
 
-	/* Set pre-charge current to 1A so recovery completes quickly */
-	spmi_write8(SMB1_CHGR_MAX_PRE_CHARGE_CFG, PRE_CHARGE_CURRENT_250MA_STEP_50MA);
-	spmi_write8(SMB2_CHGR_MAX_PRE_CHARGE_CFG, PRE_CHARGE_CURRENT_250MA_STEP_50MA);
+		/* Set pre-charge current to 1A so recovery completes quickly */
+		spmi_write8(SPMI_ADDR(sid, SCHG_CHGR_PRE_CHARGE_CURRENT_CFG),
+			    PRE_CHARGE_CURRENT_250MA_STEP_50MA);
 
-	spmi_write8(SMB1_CHGR_CHRG_EN_CMD, CHRG_ENABLE);
-	spmi_write8(SMB2_CHGR_CHRG_EN_CMD, CHRG_ENABLE);
+		spmi_write8(SPMI_ADDR(sid, SCHG_CHGR_CHARGING_ENABLE_CMD),
+			    CHRG_ENABLE);
+	}
 }
 
 /*
@@ -530,20 +525,13 @@ void enable_slow_battery_charging(void)
 void disable_slow_battery_charging(void)
 {
 	printk(BIOS_INFO, "Disable slow charge support\n");
-	spmi_write8(SMB1_CHGR_CHRG_EN_CMD, CHRG_DISABLE);
-	spmi_write8(SMB2_CHGR_CHRG_EN_CMD, CHRG_DISABLE);
-	spmi_write8(SMB1_CHGR_MAX_FCC_CFG, FCC_DISABLE);
-	spmi_write8(SMB2_CHGR_MAX_FCC_CFG, FCC_DISABLE);
-}
-
-/*
- * Instruct ADSP to skip type-c port resets
- */
-static void adsp_skip_port_reset(void)
-{
-	uint8_t flags = (uint8_t)spmi_read8(PMIC_PD_NEGOTIATION_FLAG);
-	spmi_write8(PMIC_PD_NEGOTIATION_FLAG, flags | SKIP_PORT_RESET);
-	printk(BIOS_INFO, "Configured ADSP to avoid port resets\n");
+	for (size_t i = 0; i < CONFIG_MAINBOARD_SMB_COUNT; i++) {
+		uint8_t sid = smb_slave_ids[i];
+		spmi_write8(SPMI_ADDR(sid, SCHG_CHGR_CHARGING_ENABLE_CMD),
+			    CHRG_DISABLE);
+		spmi_write8(SPMI_ADDR(sid, SCHG_CHGR_MAX_FAST_CHARGE_CURRENT_CFG),
+			    FCC_DISABLE);
+	}
 }
 
 /*
@@ -554,6 +542,9 @@ static void configure_charge_limit_sdam(void)
 {
 	struct ec_response_charge_control resp;
 
+	/* Default to disabled so stale SDAM state is always cleared on early return */
+	spmi_write8(SDAM15_CHG_LIMIT_ENABLE_ADDR, CHG_LIMIT_DISABLE);
+
 	if (!CONFIG(EC_GOOGLE_CHROMEEC))
 		return;
 
@@ -561,17 +552,119 @@ static void configure_charge_limit_sdam(void)
 		return;
 
 	if (resp.mode != CHARGE_CONTROL_NORMAL ||
-	    resp.sustain_soc.lower < BATT_EMPTY_PERCENTAGE ||
+	    resp.sustain_soc.lower < BATT_MIN_CHG_LIMIT_PERCENTAGE ||
 	    resp.sustain_soc.lower > resp.sustain_soc.upper ||
-	    resp.sustain_soc.upper > BATT_FULL_PERCENTAGE)
+	    resp.sustain_soc.upper >= BATT_FULL_PERCENTAGE)
 		return;
 
 	uint8_t lower = (uint8_t)resp.sustain_soc.lower;
 	uint8_t upper = (uint8_t)resp.sustain_soc.upper;
 
-	spmi_write8(SDAM15_CHG_LIMIT_ENABLE_ADDR, CHG_LIMIT_ENABLE);
 	spmi_write8(SDAM15_TARGET_SOC_ADDR, upper);
 	spmi_write8(SDAM15_DELTA_SOC_ADDR, upper - lower);
+	spmi_write8(SDAM15_CHG_LIMIT_ENABLE_ADDR, CHG_LIMIT_ENABLE);
+}
+
+/*
+ * Check if valid (non-zero) PD contract data is present in SDAM (0x7E66 - 0x7E69).
+ */
+bool is_pd_sync_sdam_data_valid(void)
+{
+	bool has_nonzero = false;
+
+	for (size_t i = 0; i < SDAM15_PD_DATA_SIZE; i++) {
+		int val = spmi_read8_safe(SDAM15_PD_DATA_BASE_ADDR + i);
+		if (val < 0) {
+			printk(BIOS_ERR, "Failed to read SDAM register 0x%x\n",
+			       (unsigned int)(SDAM15_PD_DATA_BASE_ADDR + i));
+			return false;
+		}
+		if (val != 0)
+			has_nonzero = true;
+	}
+
+	return has_nonzero;
+}
+
+/*
+ * Restore negotiated PD contract data from the RW_PD_SYNC FMAP region
+ * in SPI flash into SDAM (0x7E66 - 0x7E69).
+ */
+void restore_pd_sync_sdam_data(void)
+{
+	struct pd_sync_sdam_data saved_data;
+	bool has_nonzero = false;
+
+	if (fmap_read_area(PD_SYNC_FMAP_REGION, &saved_data, sizeof(saved_data)) !=
+	    sizeof(saved_data)) {
+		printk(BIOS_WARNING, "Failed to read PD sync SDAM data from %s\n",
+		       PD_SYNC_FMAP_REGION);
+		return;
+	}
+
+	if (saved_data.magic != PD_SYNC_DATA_MAGIC) {
+		printk(BIOS_DEBUG, "No valid PD sync SDAM data in %s (magic=0x%08x)\n",
+		       PD_SYNC_FMAP_REGION, saved_data.magic);
+		return;
+	}
+
+	for (size_t i = 0; i < SDAM15_PD_DATA_SIZE; i++) {
+		if (saved_data.sdam_regs[i] != 0)
+			has_nonzero = true;
+	}
+
+	if (!has_nonzero) {
+		printk(BIOS_DEBUG, "Saved PD sync SDAM data in %s is zero; skipping restore\n",
+		       PD_SYNC_FMAP_REGION);
+		return;
+	}
+
+	for (size_t i = 0; i < SDAM15_PD_DATA_SIZE; i++)
+		spmi_write8(SDAM15_PD_DATA_BASE_ADDR + i, saved_data.sdam_regs[i]);
+
+	printk(BIOS_INFO, "Restored PD sync SDAM data (%02x %02x %02x %02x) from %s\n",
+	       saved_data.sdam_regs[0], saved_data.sdam_regs[1],
+	       saved_data.sdam_regs[2], saved_data.sdam_regs[3],
+	       PD_SYNC_FMAP_REGION);
+}
+
+/*
+ * Save negotiated PD contract data from SDAM (0x7E66 - 0x7E69) to the
+ * RW_PD_SYNC FMAP region in SPI flash.
+ */
+void save_pd_sync_sdam_data(void)
+{
+	struct pd_sync_sdam_data new_data = {
+		.magic = PD_SYNC_DATA_MAGIC,
+	};
+	struct pd_sync_sdam_data cur_data;
+
+	for (size_t i = 0; i < SDAM15_PD_DATA_SIZE; i++) {
+		int val = spmi_read8_safe(SDAM15_PD_DATA_BASE_ADDR + i);
+		if (val < 0) {
+			printk(BIOS_ERR, "Failed to read SDAM register 0x%x\n",
+			       (unsigned int)(SDAM15_PD_DATA_BASE_ADDR + i));
+			return;
+		}
+		new_data.sdam_regs[i] = (uint8_t)val;
+	}
+
+	if (fmap_read_area(PD_SYNC_FMAP_REGION, &cur_data, sizeof(cur_data)) == sizeof(cur_data) &&
+	    !memcmp(&cur_data, &new_data, sizeof(new_data))) {
+		printk(BIOS_DEBUG, "PD sync SDAM data unchanged in %s\n", PD_SYNC_FMAP_REGION);
+		return;
+	}
+
+	if (fmap_overwrite_area(PD_SYNC_FMAP_REGION, &new_data, sizeof(new_data)) !=
+	    sizeof(new_data)) {
+		printk(BIOS_ERR, "Failed to save PD sync SDAM data to %s\n", PD_SYNC_FMAP_REGION);
+		return;
+	}
+
+	printk(BIOS_INFO, "Saved PD sync SDAM data (%02x %02x %02x %02x) to %s\n",
+	       new_data.sdam_regs[0], new_data.sdam_regs[1],
+	       new_data.sdam_regs[2], new_data.sdam_regs[3],
+	       PD_SYNC_FMAP_REGION);
 }
 
 /*
@@ -581,7 +674,6 @@ static void configure_charge_limit_sdam(void)
  */
 void enable_fast_battery_charging(void)
 {
-	adsp_skip_port_reset();
 	configure_charge_limit_sdam();
 
 	/* Load ADSP firmware first */
@@ -591,6 +683,18 @@ void enable_fast_battery_charging(void)
 	if (lpass_bring_up() != CB_SUCCESS) {
 		printk(BIOS_ERR, "LPASS bring-up failed; skipping fast charging.\n");
 	}
+}
+
+bool is_low_power_boot_with_charger(void)
+{
+	bool ret = false;
+	enum boot_mode_t boot_mode = get_boot_mode();
+	if ((boot_mode == LB_BOOT_MODE_LOW_BATTERY_CHARGING) ||
+	    (boot_mode == LB_BOOT_MODE_OFFMODE_CHARGING) ||
+	    (boot_mode == LB_BOOT_MODE_RTC_WAKE))
+		ret = true;
+
+	return ret;
 }
 
 bool platform_get_battery_soc_information(uint32_t *batt_pct)
@@ -604,7 +708,7 @@ bool platform_get_battery_soc_information(uint32_t *batt_pct)
 	return true;
 }
 
-void configure_dead_battery_boot(void)
+void configure_avoid_pd_reset(void)
 {
-	spmi_rmw8(SDAM15_MEM_061_ADDR, DEAD_BATT_STS, DEAD_BATT_STS);
+	spmi_rmw8(SDAM15_MEM_061_ADDR, AVOID_PD_RESET, AVOID_PD_RESET);
 }

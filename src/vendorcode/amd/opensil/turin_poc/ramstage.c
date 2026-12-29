@@ -4,17 +4,16 @@
 #include <opensil_config.h>
 #include <CCX/CcxClass-api.h>
 #include <CCX/Common/CcxApic.h>
-#include <DF/DfClass-api.h>
 #include <FCH/FchClass-api.h>
 #include <FCH/FchHwAcpi-api.h>
 #include <FCH/FchIsa-api.h>
 #include <FCH/Common/FchCore/FchSata/FchSataBlk.h>
 #include <Mpio/MpioClass-api.h>
-#include <RcMgr/DfX/RcManager4-api.h>
 #include <Sdxi/SdxiClass-api.h>
 #include <amdblocks/reset.h>
 #include <bootstate.h>
 #include <cbmem.h>
+#include <halt.h>
 #include <cpu/amd/microcode.h>
 #include <cpu/cpu.h>
 #include <cpu/x86/smm.h>
@@ -22,6 +21,7 @@
 #include <soc/aoac_defs.h>
 #include <soc/iomap.h>
 #include <soc/soc_chip.h>
+#include <soc/usb.h>
 #include <static.h>
 #include <stdio.h>
 #include <xSIM-api.h>
@@ -30,13 +30,10 @@
 #include "../opensil.h"
 
 
+#define TURIN_FIRMWARE_I2C_MASK	(BIT(I2C_CTRLR_COUNT) - 1)
+
 #define TURIN_USB_STRUCT_MAJOR_VERSION	0xd
 #define TURIN_USB_STRUCT_MINOR_VERSION	0x13
-
-#define TURIN_USB_PORT_PER_CONTROLLER		2
-#define TURIN_USB_CONTROLLERS_PER_SOCKET	2
-#define TURIN_NUM_USB_PORTS	\
-	(TURIN_USB_PORT_PER_CONTROLLER * TURIN_USB_CONTROLLERS_PER_SOCKET)
 
 /*
  * Structures copied from Genoa POC code, because Turin POC does not define these.
@@ -75,15 +72,22 @@ typedef struct {
 	uint8_t		TableLength;
 	uint8_t		Reserved0;
 	uint8_t		Usb20PhyEnable;
-	FCH_USB20_PHY	Usb20PhyPort[TURIN_NUM_USB_PORTS];
+	FCH_USB20_PHY	Usb20PhyPort[TURIN_USB_PORTS_PER_SOCKET];
 	uint8_t		Reserved1;
 	uint8_t		S1Usb20PhyEnable;
-	FCH_USB20_PHY	S1Usb20PhyPort[TURIN_NUM_USB_PORTS];
+	FCH_USB20_PHY	S1Usb20PhyPort[TURIN_USB_PORTS_PER_SOCKET];
 	uint8_t		Usb31PhyEnable;
-	FCH_USB31_PHY	Usb31PhyPort[TURIN_NUM_USB_PORTS];
+	FCH_USB31_PHY	Usb31PhyPort[TURIN_USB_PORTS_PER_SOCKET];
 	uint8_t		S1Usb31PhyEnable;
-	FCH_USB31_PHY	S1Usb31PhyPort[TURIN_NUM_USB_PORTS];
+	FCH_USB31_PHY	S1Usb31PhyPort[TURIN_USB_PORTS_PER_SOCKET];
 } __packed FCH_USB_OEM_PLATFORM_TABLE;
+
+_Static_assert(sizeof(((FCH_USB_OEM_PLATFORM_TABLE *)0)->Usb31PhyPort) ==
+	sizeof(((struct soc_usb_config *)0)->usb31_phy),
+	"USB3 PHY configuration must cover every port");
+_Static_assert(sizeof(((FCH_USB_OEM_PLATFORM_TABLE *)0)->S1Usb31PhyPort) ==
+	sizeof(((struct soc_usb_config *)0)->s1_usb31_phy),
+	"Socket-one USB3 PHY configuration must cover every port");
 
 static FCH_USB_OEM_PLATFORM_TABLE usb_config = { 0 };
 
@@ -121,43 +125,6 @@ void SIL_STATUS_report(const char *function, const int status)
 	printk(log_level, "%s returned %d (%s)\n", function, status, error_string);
 }
 
-static void setup_rc_manager_default(void)
-{
-	DFX_RCMGR_INPUT_BLK *rc_mgr_input_block = SilFindStructure(SilId_RcManager, 0);
-
-	/* Let openSIL distribute the resources to the different PCI roots */
-	rc_mgr_input_block->SetRcBasedOnNv = false;
-
-	/* Currently 1P is the only supported configuration */
-	rc_mgr_input_block->SocketNumber = 1;
-	rc_mgr_input_block->RbsPerSocket = 8; /* PCI root bridges per socket */
-	rc_mgr_input_block->McptEnable = true;
-	rc_mgr_input_block->PciExpressBaseAddress = CONFIG_ECAM_MMCONF_BASE_ADDRESS;
-	rc_mgr_input_block->BottomMmioReservedForPrimaryRb = 4ull * GiB - 32 * MiB;
-	rc_mgr_input_block->MmioSizePerRbForNonPciDevice = 16 * MiB;
-	/*
-	 * Turin has 52 bits of available physical address space without SME
-	 * enabled. To avoid using 5-level paging (which we do not support yet
-	 * in coreboot and UEFI payload) required to cover MMIO above 48 bits
-	 * of address space (since 4-level paging can cover only 48 bits of
-	 * physical address space), limit the MMIO to maximum of 48 bits.
-	 * MmioAbove4GLimit will be adjusted down in openSIL if needed.
-	 */
-	rc_mgr_input_block->MmioAbove4GLimit = POWER_OF_2(MIN(48, cpu_phys_address_size()));
-	rc_mgr_input_block->Above4GMmioSizePerRbForNonPciDevice = 0;
-}
-
-static void setup_data_fabric_default(void)
-{
-	DFCLASS_INPUT_BLK *df_input_block = SilFindStructure(SilId_DfClass, 0);
-
-	if (!df_input_block) {
-		printk(BIOS_ERR, "OpenSIL: Data Fabric block not found\n");
-		return;
-	}
-
-	df_input_block->AmdPciExpressBaseAddress = CONFIG_ECAM_MMCONF_BASE_ADDRESS;
-}
 
 #define NUM_XHCI_CONTROLLERS 2
 static void configure_usb(void)
@@ -236,10 +203,12 @@ static void configure_fch_isa(void)
 }
 
 #define FCH_DEV_ENABLE(dev, aoac_bit) \
-	fch_data->FchRunTime.FchDeviceEnableMap |= ((DEV_PTR(dev))->enabled ? aoac_bit : 0)
+	fch_data->FchRunTime.FchDeviceEnableMap |= \
+		((DEV_PTR(dev))->enabled ? (1u << (aoac_bit)) : 0)
 
 static void configure_fch_acpi(void)
 {
+	const struct soc_amd_turin_poc_config *soc_config = config_of_soc();
 	FCHHWACPI_INPUT_BLK *fch_hwacpi_data = SilFindStructure(SilId_FchHwAcpiP, 0);
 	FCHCLASS_INPUT_BLK *fch_data = SilFindStructure(SilId_FchClass, 0);
 	struct device *smb = DEV_PTR(smbus);
@@ -280,6 +249,12 @@ static void configure_fch_acpi(void)
 	FCH_DEV_ENABLE(i3c_1, FCH_AOAC_DEV_I3C1);
 	FCH_DEV_ENABLE(i3c_2, FCH_AOAC_DEV_I3C2);
 	FCH_DEV_ENABLE(i3c_3, FCH_AOAC_DEV_I3C3);
+
+	/* I2C0-5 occupy consecutive AOAC bitmap bits. */
+	if (soc_config->firmware_i2c_mask & ~TURIN_FIRMWARE_I2C_MASK)
+		printk(BIOS_ERR, "Ignoring invalid firmware I2C mask bits\n");
+	fch_data->FchRunTime.FchDeviceEnableMap |=
+		(uint32_t)(soc_config->firmware_i2c_mask & TURIN_FIRMWARE_I2C_MASK) << FCH_AOAC_DEV_I2C0;
 }
 
 static void configure_sdxi(void)
@@ -312,6 +287,12 @@ static void configure_ccx(void)
 	ucode = amd_microcode_find();
 	if (!ucode) {
 		printk(BIOS_ERR, "OpenSIL: CPU microcode not found\n");
+		ccx_data->CcxInputBlock.CcxLoadUcodePatch = false;
+		return;
+	}
+
+	if (!amd_microcode_update_needed(ucode)) {
+		ccx_data->CcxInputBlock.CcxLoadUcodePatch = false;
 		return;
 	}
 
@@ -325,13 +306,14 @@ void setup_opensil(void)
 	SIL_STATUS_report("SilDebugSetup", debug_ret);
 	const size_t mem_req = xSimQueryMemoryRequirements();
 	void *buf = cbmem_add(CBMEM_ID_AMD_OPENSIL, mem_req);
-	assert(buf);
+	if (!buf)
+		die("openSIL: cannot reserve working memory\n");
 	/* We run all openSIL timepoints in the same stage so using TP1 as argument is fine. */
 	const SIL_STATUS assign_mem_ret = xSimAssignMemoryTp1(buf, mem_req);
 	SIL_STATUS_report("xSimAssignMemory", assign_mem_ret);
-
-	setup_rc_manager_default();
-	setup_data_fabric_default();
+	if (assign_mem_ret != SilPass)
+		die("openSIL: cannot assign working memory (%d)\n", assign_mem_ret);
+	opensil_setup_resources();
 	configure_ccx();
 	configure_fch_isa();
 	configure_fch_acpi();

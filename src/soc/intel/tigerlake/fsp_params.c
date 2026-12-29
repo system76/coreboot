@@ -348,11 +348,16 @@ void platform_fsp_silicon_init_params_cb(FSPS_UPD *supd)
 	printk(BIOS_INFO, "IRQ: Using dynamically assigned PCI IO-APIC IRQs\n");
 
 	/*
-	 * Set FSPS UPD ITbtConnectTopologyTimeoutInMs with value 0. FSP will
-	 * evaluate this UPD value and skip sending command. There will be no
-	 * delay for command completion.
+	 * With Software Connection Manager set timeout to 0. FSP will evaluate
+	 * this UPD value and skip sending the Connect Topology command. There
+	 * will be no delay for command completion.
+	 *
+	 * For Firmware Connection Manager (ICM) Thunderbolt firmware keep the
+	 * FSP default delay so that the controller is up before the OS probes
+	 * it.
 	 */
-	params->ITbtConnectTopologyTimeoutInMs = 0;
+	if (CONFIG(SOFTWARE_CONNECTION_MANAGER))
+		params->ITbtConnectTopologyTimeoutInMs = 0;
 
 	/* Disable TcColdOnUsbConnect */
 	params->DisableTccoldOnUsbConnected = 1;
@@ -361,9 +366,12 @@ void platform_fsp_silicon_init_params_cb(FSPS_UPD *supd)
 	const bool lockdown_by_fsp = get_lockdown_config() == CHIPSET_LOCKDOWN_FSP;
 	params->PchLockDownGlobalSmi = lockdown_by_fsp;
 	params->PchLockDownBiosInterface = lockdown_by_fsp;
-	params->PchUnlockGpioPads = !lockdown_by_fsp;
+	params->PchUnlockGpioPads = 0;
 	params->RtcMemoryLock = lockdown_by_fsp;
 	params->SkipPamLock = !lockdown_by_fsp;
+
+	/* Skip setting D0I3 bit for all HECI devices */
+	params->DisableD0I3SettingForHeci = 1;
 
 	/* coreboot will send EOP before loading payload */
 	params->EndOfPostMessage = EOP_DISABLE;

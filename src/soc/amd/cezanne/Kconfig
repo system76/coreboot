@@ -80,7 +80,7 @@ config SOC_AMD_CEZANNE_BASE
 	select SOC_AMD_COMMON_FSP_CCX_CPPC_HOB
 	select SOC_AMD_COMMON_FSP_DMI_TABLES
 	select SOC_AMD_COMMON_FSP_PCI
-	select SOC_AMD_COMMON_FSP_PCIE_CLK_REQ
+	select SOC_AMD_COMMON_BLOCK_PCIE_CLK_REQ
 	select SOC_AMD_COMMON_FSP_PRELOAD_FSPS
 	select SOC_AMD_COMMON_BLOCK_XHCI
 	select SOC_AMD_COMMON_ROMSTAGE_LEGACY_DMA_FIXUP
@@ -180,8 +180,8 @@ config PSP_APOB_DRAM_SIZE
 
 config PSP_SHAREDMEM_BASE
 	hex
-	default 0x201F000 if VBOOT && (SOC_AMD_RENOIR || SOC_AMD_V2000A)
-	default 0x2011000 if VBOOT
+	default 0x201F000 if VBOOT_STARTS_BEFORE_BOOTBLOCK && (SOC_AMD_RENOIR || SOC_AMD_V2000A)
+	default 0x2011000 if VBOOT_STARTS_BEFORE_BOOTBLOCK
 	default 0x0
 	help
 	  This variable defines the base address in DRAM memory where PSP copies
@@ -191,7 +191,7 @@ config PSP_SHAREDMEM_BASE
 
 config PSP_SHAREDMEM_SIZE
 	hex
-	default 0x8000 if VBOOT
+	default 0x8000 if VBOOT_STARTS_BEFORE_BOOTBLOCK
 	default 0x0
 	help
 	  Sets the maximum size for the PSP to pass the vboot workbuf and
@@ -311,7 +311,7 @@ config VGA_BIOS_ID
 	default "1002,1638"
 	help
 	  The default VGA BIOS PCI vendor/device ID should be set to the
-	  result of the map_oprom_vendev() function in grapthics.c.
+	  result of the map_oprom_vendev() function in graphics.c.
 
 config VGA_BIOS_FILE
 	string
@@ -320,7 +320,7 @@ config VGA_BIOS_FILE
 	default "3rdparty/amd_blobs/cezanne/CezanneGenericVbios.bin"
 
 config CONSOLE_UART_BASE_ADDRESS
-	depends on (CONSOLE_SERIAL || CONSOLE_SERIAL_RUNTIME) && AMD_SOC_CONSOLE_UART
+	depends on CONSOLE_SERIAL_SUPPORT && AMD_SOC_CONSOLE_UART
 	hex
 	default 0xfedc9000 if UART_FOR_CONSOLE = 0
 	default 0xfedca000 if UART_FOR_CONSOLE = 1

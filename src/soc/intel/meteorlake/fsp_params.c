@@ -400,7 +400,7 @@ static void fill_fsps_tcss_params(FSP_S_CONFIG *s_cfg,
 
 	/*
 	 * Set ITbtConnectTopologyTimeoutInMs to 0 if config selected,
-	 * in order to skip sending the connect toplogy (CNTP) command.
+	 * in order to skip sending the connect topology (CNTP) command.
 	 */
 	if (CONFIG(SKIP_SEND_CONNECT_TOPOLOGY_CMD))
 		s_cfg->ITbtConnectTopologyTimeoutInMs = 0;
@@ -423,9 +423,10 @@ static void fill_fsps_chipset_lockdown_params(FSP_S_CONFIG *s_cfg,
 {
 	/* Chipset Lockdown */
 	const bool lockdown_by_fsp = get_lockdown_config() == CHIPSET_LOCKDOWN_FSP;
-	s_cfg->PchLockDownGlobalSmi = lockdown_by_fsp;
+	s_cfg->PchLockDownGlobalSmi = lockdown_by_fsp &&
+		!CONFIG(SOC_INTEL_COMMON_BLOCK_SMM_DISABLE_BEFORE_OS);
 	s_cfg->PchLockDownBiosInterface = lockdown_by_fsp;
-	s_cfg->PchUnlockGpioPads = !lockdown_by_fsp;
+	s_cfg->PchUnlockGpioPads = 0;
 	s_cfg->RtcMemoryLock = lockdown_by_fsp;
 	s_cfg->SkipPamLock = !lockdown_by_fsp;
 

@@ -9,9 +9,11 @@
 #include <delay.h>
 #include <ec/google/chromeec/ec.h>
 #include <elog.h>
+#include <gpio.h>
 #include <reset.h>
 #include <security/vboot/vboot_common.h>
 #include <soc/aop_common.h>
+#include <soc/hyp_ac_config.h>
 #include <soc/pcie.h>
 #include <soc/pmic.h>
 #include <soc/qcom_spmi.h>
@@ -37,8 +39,10 @@ static int32_t battery_cfet_status = 1; /* Active C-FET */
 static int32_t battery_dfet_status = 1; /* Active D-FET */
 static bool battery_is_cutoff = false;
 static bool battery_needs_recovery = false;
+static bool battery_is_full_charged = false;
 static bool chipset_dload_mode_active = false; /* Mode for crashlog */
 static bool below_trickle_battery_voltage = false;
+static bool do_load_soccp_fw = true;
 
 /*
  * is_off_mode - Check if the system is booting due to an off-mode power event.
@@ -143,6 +147,7 @@ static void update_battery_status(void)
 	if (battery_present && (google_chromeec_get_battery_misc_info(&misc_info) == 0)) {
 		battery_cfet_status = misc_info.cfet_status;
 		battery_dfet_status = misc_info.dfet_status;
+		battery_is_full_charged = misc_info.battery_status & STATUS_FULLY_CHARGED;
 		misc_info_valid = true;
 	} else {
 		printk(BIOS_WARNING, "Failed to get battery FET status from EC\n");
@@ -174,11 +179,23 @@ static void update_battery_status(void)
 }
 
 /* Perform romstage early hardware initialization */
+static void edp_configure_gpios(void)
+{
+	/* Panel power and backlight-enable are asserted together per the
+	 * mdss_dp_hpd_ctrl/mdss_dp_active pinctrl groups in the Mahua
+	 * devicetree, well before AUX/HPD is touched in ramstage. */
+	gpio_output(GPIO_PANEL_POWER_ON, 1);
+	gpio_output(GPIO_PANEL_BACKLIGHT_EN, 1);
+	gpio_input(GPIO_PANEL_HPD);
+}
+
 static void mainboard_setup_peripherals_early(void)
 {
 	configure_gpios_defaults();
 
 	update_battery_status();
+
+	edp_configure_gpios();
 
 	/* Watchdog must be checked first to avoid erasing watchdog info later. */
 	check_wdog();
@@ -327,14 +344,6 @@ void platform_romstage_main(void)
 		do_board_reset();
 	}
 
-	if (CONFIG(EC_GOOGLE_CHROMEEC) && CONFIG(CONSOLE_SERIAL)) {
-		uint32_t batt_pct;
-		if (platform_get_battery_soc_information(&batt_pct))
-			printk(BIOS_INFO, "Battery state-of-charge %d%%\n", batt_pct);
-		else
-			printk(BIOS_WARNING, "Failed to get battery level\n");
-	}
-
 	if (!chipset_dload_mode_active)
 		shrm_fw_load_reset();
 
@@ -359,6 +368,38 @@ void platform_romstage_main(void)
 	mainboard_setup_peripherals_late(boot_mode);
 
 	check_first_boot_and_reset(boot_mode);
+
+	if (CONFIG(EC_GOOGLE_CHROMEEC)) {
+		uint32_t batt_pct;
+		bool ret = platform_get_battery_soc_information(&batt_pct);
+		if (ret) {
+			printk(BIOS_INFO, "Battery state-of-charge %u%%\n", batt_pct);
+			if (battery_is_full_charged == true) {
+			 	/*
+			 	* Avoid booting deeper if battery is full and device
+			 	* is waking due to an RTC wake. The charging applet
+			 	* would call chromeec_finalize_and_poweroff() anyway.
+			 	*
+			 	* This effort has helped to avoid loading SoCCP FW in
+			 	* this boot where probably doesn't make sense to enable
+			 	* charging.
+			 	*/
+			 	if (boot_mode == LB_BOOT_MODE_RTC_WAKE)
+			 		chromeec_finalize_and_poweroff(false);
+			 	/*
+			 	* Skip loading SoCCP FW when the battery is full in off-mode
+			 	* charging.
+			 	* The charging applet still runs and powers off via
+			 	* chromeec_finalize_and_poweroff(), while avoiding
+			 	* a premature SoCCP/PMIC POWER_GOOD drop.
+			 	*/
+			 	if (boot_mode == LB_BOOT_MODE_OFFMODE_CHARGING)
+			 		do_load_soccp_fw = false;
+			 }
+		} else {
+			printk(BIOS_WARNING, "Failed to get battery level\n");
+		}
+	}
 }
 
 static void mainboard_peripherals_reinit(void)
@@ -370,6 +411,15 @@ static void mainboard_peripherals_reinit(void)
 		qup_spi_init(CONFIG_EC_GOOGLE_CHROMEEC_SPI_BUS, 3200 * KHz); /* EC SPI */
 }
 
+bool qclib_do_load_soccp_fw(void)
+{
+	/* Always load SoCCP FW */
+	if (do_load_soccp_fw)
+		return true;
+
+	return false;
+}
+
 void platform_romstage_postram(void)
 {
 	set_boot_mode(boot_mode);
@@ -377,13 +427,15 @@ void platform_romstage_postram(void)
 	if (!chipset_dload_mode_active)
 		aop_fw_load_reset();
 
-	if (is_low_power_boot_with_charger()) {
-		if (board_support_dead_battery_charging())
-			configure_dead_battery_boot();
+	if (!chipset_dload_mode_active)
+		hyp_ac_config_fw_load();
 
-		/* FIXME: Add fast charging support */
-		enable_slow_battery_charging();
-	}
+	if (board_support_dead_battery_charging())
+		configure_dead_battery_boot();
+
+	/* Load SoCCP FW if absolutely necessary */
+	if (do_load_soccp_fw)
+		enable_fast_battery_charging();
 
 	qclib_rerun();
 

@@ -21,9 +21,6 @@ config EC_STARLABS_ITE_BIN_PATH
 if BOARD_STARLABS_ADL_SERIES || BOARD_STARLABS_STARBOOK_SERIES || \
 	BOARD_STARLABS_STARFIGHTER_SERIES
 
-config D3COLD_SUPPORT
-	default n
-
 config DIMM_SPD_SIZE
 	default 1024 if BOARD_STARLABS_STARBOOK_MTL
 	default 512
@@ -69,9 +66,6 @@ config BOOTMEDIA_SMM_BWP_RUNTIME_OPTION
 config USE_LEGACY_8254_TIMER
 	default n if VENDOR_STARLABS
 
-config USE_PC_CMOS_ALTCENTURY
-	default n if VENDOR_STARLABS
-
 config STARLABS_HAS_I8042_INPUT
 	bool
 	default y if SYSTEM_TYPE_LAPTOP || SYSTEM_TYPE_DETACHABLE
@@ -101,29 +95,23 @@ config SOC_INTEL_COMMON_ACPI_TIME_ALARM_S5
 config STARLABS_LEGACY_PL4
 	bool
 
-config STARLABS_NVME_POWER_SEQUENCE
-	bool "Enable NVMe/M.2 slot power sequence"
-	depends on SOC_INTEL_COMMON_BLOCK_GPIO
-	default n
-	help
-	  Enable Fatcat-style 3-stage NVMe/M.2 slot sequencing using PWREN, PERST#
-	  and CLKREQ# pads.
+config STARLABS_TOUCHPAD
+	bool
+	depends on DRIVERS_I2C_HID
 
-	  The sequencing is:
-	    1) pre-mem: PERST# asserted; PWREN=0; CLKREQ# disabled
-	    2) BS_PRE_DEVICE exit: PERST# still asserted; PWREN=1; CLKREQ# native
-	    3) BS_DEV_INIT_CHIPS entry: PERST# deasserted
+config STARLABS_TOUCHPAD_CONTROLLER
+	string
 
-	  Boards selecting this option must provide their own pad configs and
-	  implement stage 1 (pre-mem) in their early pad configuration.
+config STARLABS_TOUCHPAD_PIXART
+	def_bool STARLABS_TOUCHPAD_CONTROLLER = "pixart"
+	select STARLABS_TOUCHPAD
 
-	  For stage 2 and stage 3, boards must either implement the
-	  `variant_nvme_power_sequence_*()` helpers or provide pad tables via
-	  `variant_nvme_power_sequence_pads()` and
-	  `variant_nvme_power_sequence_post_pads()`.
+config STARLABS_TOUCHPAD_CST
+	def_bool STARLABS_TOUCHPAD_CONTROLLER = "cst"
+	select STARLABS_TOUCHPAD
 
 config TCG_OPAL_S3_UNLOCK
-	default y
+	default y if HAVE_ACPI_RESUME
 
 config MB_COMMON_DIR
 	string

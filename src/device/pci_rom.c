@@ -11,6 +11,7 @@
 #include <device/pci.h>
 #include <device/pci_ids.h>
 #include <device/pci_ops.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <timestamp.h>
@@ -132,14 +133,67 @@ struct rom_header *pci_rom_probe(const struct device *dev)
 	return rom_header;
 }
 
+static size_t pci_rom_image_size(const struct rom_header *rom, bool *last_image)
+{
+	size_t data_offset;
+	size_t legacy_size;
+	size_t pcir_size;
+	const struct pci_data *rom_data;
+
+	if (last_image)
+		*last_image = true;
+
+	if (!rom)
+		return 0;
+
+	if (le16_to_cpu(rom->signature) != PCI_ROM_HDR)
+		return 0;
+
+	data_offset = le16_to_cpu(rom->data);
+	if (data_offset < sizeof(struct rom_header) ||
+	    data_offset >= 0x10000 - sizeof(struct pci_data) ||
+	    (data_offset & 3))
+		return 0;
+
+	rom_data = (const void *)rom + data_offset;
+	legacy_size = (size_t)rom->size * 512;
+	if (le32_to_cpu(rom_data->signature) != PCI_DATA_HDR || !rom_data->ilen)
+		return legacy_size;
+
+	pcir_size = (size_t)le16_to_cpu(rom_data->ilen) * 512;
+	if (last_image)
+		*last_image = !!(rom_data->indicator & 0x80);
+
+	return pcir_size > legacy_size ? pcir_size : legacy_size;
+}
+
+size_t pci_rom_size(const struct rom_header *rom)
+{
+	size_t total_size = 0;
+
+	while (true) {
+		bool last_image;
+		size_t image_size = pci_rom_image_size(rom, &last_image);
+
+		if (!image_size || total_size > (size_t)-1 - image_size)
+			return 0;
+
+		total_size += image_size;
+		if (last_image)
+			return total_size;
+
+		rom = (const struct rom_header *)((const void *)rom + image_size);
+	}
+}
+
 static void *pci_ram_image_start = (void *)PCI_RAM_IMAGE_START;
 
 struct rom_header *pci_rom_load(struct device *dev,
 				struct rom_header *rom_header)
 {
-	struct pci_data * rom_data;
-	unsigned int rom_size;
-	unsigned int image_size=0;
+	struct pci_data *rom_data;
+	size_t rom_size;
+	unsigned int image_size = 0;
 
 	do {
 		/* Get next image. */
@@ -155,7 +209,9 @@ struct rom_header *pci_rom_load(struct device *dev,
 	if (rom_data->type != 0)
 		return NULL;
 
-	rom_size = rom_header->size * 512;
+	rom_size = pci_rom_size(rom_header);
+	if (!rom_size)
+		return NULL;
 
 	/*
 	 * We check to see if the device thinks it is a VGA device not
@@ -167,7 +223,7 @@ struct rom_header *pci_rom_load(struct device *dev,
 		if (dev != vga_pri) return NULL; /* Only one VGA supported. */
 		if ((void *)PCI_VGA_RAM_IMAGE_START != rom_header) {
 			printk(BIOS_DEBUG,
-			       "Copying VGA ROM Image from %p to 0x%x, 0x%x bytes\n",
+			       "Copying VGA ROM Image from %p to 0x%x, 0x%zx bytes\n",
 			       rom_header, PCI_VGA_RAM_IMAGE_START, rom_size);
 			memcpy((void *)PCI_VGA_RAM_IMAGE_START, rom_header,
 			       rom_size);
@@ -177,7 +233,7 @@ struct rom_header *pci_rom_load(struct device *dev,
 		return (struct rom_header *)(PCI_VGA_RAM_IMAGE_START);
 	}
 
-	printk(BIOS_DEBUG, "Copying non-VGA ROM image from %p to %p, 0x%x bytes\n",
+	printk(BIOS_DEBUG, "Copying non-VGA ROM image from %p to %p, 0x%zx bytes\n",
 	       rom_header, pci_ram_image_start, rom_size);
 
 	dev->pci_vga_option_rom = (struct rom_header *)pci_ram_image_start;
@@ -279,74 +335,10 @@ void pci_rom_run(struct device *dev)
 /* ACPI */
 #if CONFIG(HAVE_ACPI_TABLES)
 
-static unsigned long
-ati_rom_acpi_fill_vfct(const struct device *device, acpi_vfct_t *vfct_struct,
-		       unsigned long current)
-{
-	acpi_vfct_image_hdr_t *header = &vfct_struct->image_hdr;
-	struct rom_header *rom;
-
-	/* Already loaded into DRAM? */
-	rom = device->pci_vga_option_rom;
-	if (!rom)
-		rom = pci_rom_probe(device);
-	if (!rom) {
-		printk(BIOS_ERR, "%s failed\n", __func__);
-		return current;
-	}
-	if (device->upstream->segment_group) {
-		printk(BIOS_ERR, "VFCT only supports GPU in first PCI segment group.\n");
-		return current;
-	}
-
-	printk(BIOS_DEBUG, "           Copying VBIOS image from %p\n", rom);
-
-	header->DeviceID = device->device;
-	header->VendorID = device->vendor;
-	header->PCIBus = device->upstream->secondary;
-	header->PCIFunction = PCI_FUNC(device->path.pci.devfn);
-	header->PCIDevice = PCI_SLOT(device->path.pci.devfn);
-	header->ImageLength = rom->size * 512;
-	memcpy((void *)header->VbiosContent, rom, header->ImageLength);
-
-	vfct_struct->VBIOSImageOffset = (size_t)header - (size_t)vfct_struct;
-
-	current += header->ImageLength;
-	return current;
-}
-
-unsigned long
-pci_rom_write_acpi_tables(const struct device *device, unsigned long current,
-			  struct acpi_rsdp *rsdp)
-{
-	/* Only handle display devices */
-	if ((device->class >> 16) != PCI_BASE_CLASS_DISPLAY)
-		return current;
-
-	/* Only handle enabled devices */
-	if (!device->enabled)
-		return current;
-
-	/* AMD/ATI uses VFCT */
-	if (device->vendor == PCI_VID_ATI) {
-		acpi_vfct_t *vfct;
-
-		current = ALIGN_UP(current, 8);
-		vfct = (acpi_vfct_t *)current;
-		acpi_create_vfct(device, vfct, ati_rom_acpi_fill_vfct);
-		if (vfct->header.length) {
-			printk(BIOS_DEBUG, "ACPI:    * VFCT at %lx\n", current);
-			current += vfct->header.length;
-			acpi_add_table(rsdp, vfct);
-		}
-	}
-
-	return current;
-}
-
 void pci_rom_ssdt(const struct device *device)
 {
 	const struct rom_header *rom;
+	size_t cbrom_length;
 	static size_t ngfx;
 
 	/* Only handle display devices */
@@ -362,9 +354,16 @@ void pci_rom_ssdt(const struct device *device)
 	if (!rom) {
 		/* Probe for option rom */
 		rom = pci_rom_probe(device);
-		if (!rom || !rom->size) {
+		if (!rom) {
 			printk(BIOS_WARNING, "%s: Missing PCI Option ROM\n",
-			dev_path(device));
+			       dev_path(device));
+			return;
+		}
+
+		cbrom_length = pci_rom_size(rom);
+		if (!cbrom_length) {
+			printk(BIOS_ERR, "%s: ROM has zero length!\n",
+			       dev_path(device));
 			return;
 		}
 
@@ -374,18 +373,10 @@ void pci_rom_ssdt(const struct device *device)
 			return;
 		}
 
-		/* Prepare memory */
-		const size_t cbrom_length = rom->size * 512;
-		if (!cbrom_length) {
-			printk(BIOS_ERR, "%s: ROM has zero length!\n",
-			dev_path(device));
-			return;
-		}
-
 		void *cbrom = cbmem_add(CBMEM_ID_ROM0 + ngfx, cbrom_length);
 		if (!cbrom) {
 			printk(BIOS_ERR, "%s: Failed to allocate CBMEM.\n",
-			dev_path(device));
+			       dev_path(device));
 			return;
 		}
 		/* Increment CBMEM id for next device */
@@ -394,6 +385,13 @@ void pci_rom_ssdt(const struct device *device)
 		memcpy(cbrom, rom, cbrom_length);
 
 		rom = cbrom;
+	} else {
+		cbrom_length = pci_rom_size(rom);
+		if (!cbrom_length) {
+			printk(BIOS_ERR, "%s: ROM has zero length!\n",
+			       dev_path(device));
+			return;
+		}
 	}
 
 	const char *scope = acpi_device_path(device);
@@ -404,7 +402,7 @@ void pci_rom_ssdt(const struct device *device)
 
 	/* write _ROM method */
 	acpigen_write_scope(scope);
-	acpigen_write_rom((void *)rom, rom->size * 512);
+	acpigen_write_rom((void *)rom, cbrom_length);
 	acpigen_pop_len(); /* pop scope */
 }
 #endif

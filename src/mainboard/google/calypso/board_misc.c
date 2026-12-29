@@ -13,7 +13,11 @@ uint32_t board_id(void)
 	if (id != UNDEFINED_STRAPPING_ID)
 		return id;
 
-	if (CONFIG(SOC_QUALCOMM_CDT)) {
+	if (CONFIG(EC_GOOGLE_CHROMEEC)) {
+		if (google_chromeec_cbi_get_board_version(&id))
+			id = BOARD_ID_UNKNOWN;
+		return id;
+	} else if (CONFIG(SOC_QUALCOMM_CDT)) {
 		id = cdt_get_hw_version();
 		return id;
 	}
@@ -35,13 +39,11 @@ uint32_t sku_id(void)
 
 bool mainboard_nvme_present(void)
 {
-	if (!fw_config_is_provisioned()) {
-		printk(BIOS_WARNING, "FW_CONFIG is not provisioned, Exiting\n");
-		return false;
+	if (fw_config_get_field(FW_CONFIG_FIELD(STORAGE_TYPE)) == UNDEFINED_FW_CONFIG) {
+		printk(BIOS_WARNING,
+		       "FW_CONFIG STORAGE_TYPE is not available, assuming NVMe present\n");
+		return true;
 	}
 
-	if (fw_config_probe(FW_CONFIG(STORAGE_TYPE, STORAGE_TYPE_UFS)))
-		return false;
-	else
-		return true;
+	return !fw_config_probe(FW_CONFIG(STORAGE_TYPE, STORAGE_TYPE_UFS));
 }

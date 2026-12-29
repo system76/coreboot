@@ -1,0 +1,86 @@
+## SPDX-License-Identifier: GPL-2.0-only
+
+config SOC_QUALCOMM_DOUGIE
+	bool
+	default n
+	select ARCH_BOOTBLOCK_ARMV8_64
+	select ARCH_RAMSTAGE_ARMV8_64
+	select ARCH_ROMSTAGE_ARMV8_64
+	select ARCH_VERSTAGE_ARMV8_64
+	select GENERIC_GPIO_LIB
+	select GENERIC_UDELAY
+	select HAVE_MONOTONIC_TIMER
+	select ARM64_USE_ARCH_TIMER
+	select ARM64_USE_ARM_TRUSTED_FIRMWARE
+	select CBFS_PRELOAD
+	select COOP_MULTITASKING
+	select SOC_QUALCOMM_COMMON
+	select CACHE_MRC_SETTINGS
+	select HAS_RECOVERY_MRC_CACHE
+	select MAINBOARD_HAS_NATIVE_VGA_INIT
+	select MAINBOARD_FORCE_NATIVE_VGA_INIT
+	select HAVE_LINEAR_FRAMEBUFFER
+	select COMPRESS_BOOTBLOCK
+	select HAVE_UART_SPECIAL
+	select BOOTBLOCK_CONSOLE
+	select PCI
+	select NO_ECAM_MMCONF_SUPPORT
+	select COMMONLIB_STORAGE
+	select COMMONLIB_STORAGE_MMC
+	select SDHCI_CONTROLLER
+
+if SOC_QUALCOMM_DOUGIE
+
+config QC_BLOBS_UPSTREAM
+	bool "QC blobs are available in upstream repository"
+	select USE_QC_BLOBS
+	default n
+	help
+	  Select based on availability of QC blobs in upstream coreboot `3rdparty/qc_blobs`.
+
+config ARM64_BL31_EXTERNAL_FILE
+	default "3rdparty/qc_blobs/dougie/bl31.elf" if QC_BLOBS_UPSTREAM
+
+config MEMLAYOUT_LD_FILE
+	string
+	default "src/soc/qualcomm/dougie/memlayout.ld"
+
+config VBOOT
+	select VBOOT_SEPARATE_VERSTAGE
+	select VBOOT_RETURN_FROM_VERSTAGE
+	select VBOOT_MUST_REQUEST_DISPLAY
+	select VBOOT_STARTS_IN_BOOTBLOCK
+
+config BOOT_DEVICE_SPI_FLASH_BUS
+	int
+	default 16
+
+config UART_FOR_CONSOLE
+	int
+	default 5
+	help
+	 Select the QUP instance to be used for UART console output.
+
+config SPI_FREQ_25MHZ
+	def_bool n
+
+config SPI_FREQ_50MHZ
+	def_bool n
+
+config SPI_FREQ_75MHZ
+	def_bool n
+
+config SPI_FREQ_100MHZ
+	def_bool n
+
+config SOC_SPI_FREQ_MHZ
+	int
+	default 25 if SPI_FREQ_25MHZ
+	default 50 if SPI_FREQ_50MHZ
+	default 75 if SPI_FREQ_75MHZ
+	default 100 if SPI_FREQ_100MHZ
+	default 50
+	help
+	  QSPI bus frequency for the boot SPI flash.
+
+endif

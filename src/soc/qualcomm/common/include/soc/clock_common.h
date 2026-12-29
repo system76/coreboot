@@ -45,10 +45,16 @@ struct clock_freq_config {
 	uint16_t d_2;
 };
 
+#if CONFIG(QC_COMMON_QUPV3_HW_V4_2)
+#define QUP_V3_CLOCK_RESERVE_FIELD_SIZE 0x0c
+#else
+#define QUP_V3_CLOCK_RESERVE_FIELD_SIZE 0x08
+#endif
+
 struct qupv3_clock {
 	u32 cbcr;
 #if CONFIG(QC_COMMON_QUPV3_2)
-	u8 _res0[0x08];
+	u8 _res0[QUP_V3_CLOCK_RESERVE_FIELD_SIZE];
 #endif
 	struct clock_rcg_mnd clk;
 	struct clock_rcg_dfsr dfsr_clk;
@@ -195,8 +201,14 @@ void clock_reset(void *cbcr_addr, bool assert);
 enum cb_err clock_configure(struct clock_rcg *clk, struct clock_freq_config *clk_cfg,
 			    uint32_t hz, uint32_t num_perfs);
 
+/* Return the DFSR register block for a QUPv3 serial engine. */
+struct clock_rcg_dfsr *clock_get_qup_dfsr(int qup);
+
 void clock_configure_dfsr_table(int qup, struct clock_freq_config *clk_cfg,
-		uint32_t num_perfs);
+				uint32_t num_perfs);
+
+/* Configure the UART SE clock and return its rate in Hz. */
+uint32_t clock_configure_qup_uart(int qup);
 
 enum cb_err clock_configure_enable_gpll(struct alpha_pll_reg_val_config *cfg,
 					bool enable, int br_enable);
@@ -214,13 +226,22 @@ enum cb_err lucidole_pll_enable(struct alpha_pll_reg_val_config *cfg);
 enum cb_err zondaole_pll_enable(struct alpha_pll_reg_val_config *cfg);
 
 struct aoss {
+#if CONFIG(SOC_QUALCOMM_X1P42100_BASE)
+	u8 _res0[0x51000];
+	u32 aoss_cc_reset_status;
+#else
 	u8 _res0[0x50020];
 	u32 aoss_cc_reset_status;
 	u8 _res1[0x5002c - 0x50024];
 	u32 aoss_cc_apcs_misc;
+#endif
 };
+#if CONFIG(SOC_QUALCOMM_X1P42100_BASE)
+check_member(aoss, aoss_cc_reset_status, 0x51000);
+#else
 check_member(aoss, aoss_cc_reset_status, 0x50020);
 check_member(aoss, aoss_cc_apcs_misc, 0x5002c);
+#endif
 
 struct shrm {
 	u32 shrm_sproc_ctrl;

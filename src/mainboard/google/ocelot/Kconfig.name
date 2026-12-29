@@ -2,11 +2,26 @@
 
 comment "Ocelot (Intel WildcatLake (Ultra 3rd Gen))"
 
+config BOARD_GOOGLE_BIANCO
+	bool "->  bianco"
+
+config BOARD_GOOGLE_BLANC
+	bool "->  Blanc"
+
+config BOARD_GOOGLE_COOLUM
+	bool "->  Coolum"
+
 config BOARD_GOOGLE_HEKLA
 	bool "->  Hekla"
 
+config BOARD_GOOGLE_HEKLAS
+	bool "->  Heklas"
+
 config BOARD_GOOGLE_KODKOD
 	bool "->  Kodkod"
+
+config BOARD_GOOGLE_LIBRA
+	bool "->  Libra"
 
 config BOARD_GOOGLE_MATSU
 	bool "->  Matsu"
@@ -34,3 +49,6 @@ config BOARD_GOOGLE_OCELOTMCHP4ES
 
 config BOARD_GOOGLE_OCICAT
 	bool "->  Ocicat"
+
+config BOARD_GOOGLE_PELION
+	bool "->  Pelion"

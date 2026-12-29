@@ -50,10 +50,13 @@ alltests :=
 subdirs := tests/arch tests/acpi tests/commonlib tests/console tests/cpu
 subdirs += tests/device tests/drivers tests/ec tests/lib
 subdirs += tests/mainboard tests/northbridge tests/security tests/soc
-subdirs += tests/southbridge tests/superio tests/vendorcode
+subdirs += tests/southbridge tests/superio tests/vendorcode tests/util
 
 define tests-handler
 alltests += $(1)$(2)
+# The APIC table helpers use the common sorting implementation.
+$(if $(filter src/acpi/acpi_apic.c,$($(2)-srcs)), \
+	$(eval $(2)-srcs += src/commonlib/sort.c))
 $(foreach attribute,$(attributes),
 	$(eval $(1)$(2)-$(attribute) += $($(2)-$(attribute))))
 $(foreach attribute,$(attributes),

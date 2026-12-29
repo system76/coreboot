@@ -34,6 +34,11 @@ else
 export PACKAGES_PATH := $(EDK2_PATH)
 endif
 
+# edk2 runs $(NASM_PREFIX)nasm, use coreboot toolchain-provided NASM if available
+ifneq ($(findstring /,$(NASM)),)
+export NASM_PREFIX := $(dir $(NASM))
+endif
+
 EDK2_UEFIPAYLOAD_OUT ?= ../../../build/UEFIPAYLOAD.fd
 EDK2_UNIVERSAL_PAYLOAD_OUT ?= ../../../build/UniversalPayload.fit
 
@@ -56,8 +61,11 @@ endif
 # OPTION			= DEFAULT_VALUE
 #
 # BOOTSPLASH_IMAGE		= FALSE
+# Skip when EDK2_CBFS_ASSETS (logo goes to CBFS as efi/logo.bmp).
+ifneq ($(CONFIG_EDK2_CBFS_ASSETS),y)
 ifneq ($(CONFIG_EDK2_BOOTSPLASH_FILE),)
 BUILD_STR += -D BOOTSPLASH_IMAGE=TRUE
+endif
 endif
 # BOOT_MANAGER_ESCAPE		= FALSE
 ifeq ($(CONFIG_EDK2_BOOT_MANAGER_ESCAPE),y)
@@ -215,8 +223,11 @@ ifeq ($(CONFIG_EDK2_LOAD_OPTION_ROMS),y)
 BUILD_STR += -D LOAD_OPTION_ROMS=TRUE
 endif
 # NETWORK_IPXE                  = FALSE
+# Skip NETWORK_IPXE when EDK2_CBFS_ASSETS (ipxe.efi goes to CBFS); keep option name PCD.
 ifeq ($(CONFIG_EDK2_IPXE),y)
+ifneq ($(CONFIG_EDK2_CBFS_ASSETS),y)
 BUILD_STR += -D NETWORK_IPXE=TRUE
+endif
 BUILD_STR += --pcd gUefiPayloadPkgTokenSpaceGuid.PcdiPXEOptionName=L"$(CONFIG_EDK2_IPXE_OPTION_NAME)"
 endif
 # EDK2_USE_LVGL_RENDERER		= FALSE
@@ -299,28 +310,25 @@ $(EDK2_PATH): $(WORKSPACE)
 		git submodule update --init --checkout --recursive
 
 logo: $(EDK2_PATH)
+ifneq ($(CONFIG_EDK2_CBFS_ASSETS),y)
 	case "$(CONFIG_EDK2_BOOTSPLASH_FILE)" in \
 		"") ;; \
 		/*) convert -background None $(CONFIG_EDK2_BOOTSPLASH_FILE) \
 			BMP3:$(EDK2_PATH)/MdeModulePkg/Logo/Logo.bmp;; \
 		*) convert -background None $(top)/$(CONFIG_EDK2_BOOTSPLASH_FILE) \
 			BMP3:$(EDK2_PATH)/MdeModulePkg/Logo/Logo.bmp;; \
-	esac \
-
-gop_driver: $(EDK2_PATH)
-	if [ -n "$(CONFIG_EDK2_GOP_DRIVER)" ]; then \
-		echo "Using GOP driver $(CONFIG_EDK2_GOP_FILE)"; \
-		cp $(top)/$(CONFIG_EDK2_GOP_FILE) $(EDK2_PATH)/UefiPayloadPkg/IntelGopDriver.efi; \
-		cp $(top)/$(CONFIG_INTEL_GMA_VBT_FILE) $(EDK2_PATH)/UefiPayloadPkg/vbt.bin; \
-	fi; \
+	esac
+endif
 
 ipxe_rom: $(EDK2_PATH)
-	if [ "$(CONFIG_EDK2_IPXE)" == "y" ]; then \
-		echo "    Including externally built iPXE"; \
-		mkdir -p $(EDK2_PATH)/UefiPayloadPkg/NetworkDrivers/; \
-		cp $(top)/payloads/external/iPXE/ipxe/ipxe.rom \
-			$(EDK2_PATH)/UefiPayloadPkg/NetworkDrivers/ipxe.efi; \
-	fi \
+ifeq ($(CONFIG_EDK2_IPXE),y)
+ifneq ($(CONFIG_EDK2_CBFS_ASSETS),y)
+	echo "    Including externally built iPXE"; \
+	mkdir -p $(EDK2_PATH)/UefiPayloadPkg/NetworkDrivers/; \
+	cp $(top)/payloads/external/iPXE/ipxe/ipxe.rom \
+		$(EDK2_PATH)/UefiPayloadPkg/NetworkDrivers/ipxe.efi
+endif
+endif
 
 checktools:
 	echo -n "EDK2: Checking uuid-dev:"
@@ -331,16 +339,20 @@ checktools:
 			echo "ERROR: please_install uuid-dev (libuuid-devel)"; exit 1 )
 	rm -rf libtest.c libtest
 	echo -n "EDK2: Checking nasm:"
-	type nasm > /dev/null 2>&1 && echo "        Found!" || \
+	type $(NASM_PREFIX)nasm > /dev/null 2>&1 && echo "        Found!" || \
 		( echo "        Not found!"; echo "ERROR: Please install nasm."; exit 1 )
-	echo -n "EDK2: Checking imagemagick:"
-	-convert -size 1x1 xc: test.png &> /dev/null;
-	if [ -f test.png ]; then \
-		rm test.png && echo " Found!"; \
-	else \
-		echo " Not found!"; \
-		echo "ERROR: Please install imagemagick"; \
-		exit 1; \
+
+	# Only check imagemagick when needed to convert bootsplash
+	if [ -n "$(call strip_quotes,$(CONFIG_EDK2_BOOTSPLASH_FILE))" ]; then \
+		echo -n "EDK2: Checking imagemagick:"; \
+		convert -size 1x1 xc: test.png &> /dev/null 2>&1 || true; \
+		if [ -f test.png ]; then \
+			rm test.png && echo " Found!"; \
+		else \
+			echo " Not found!"; \
+			echo "ERROR: Please install imagemagick"; \
+			exit 1; \
+		fi; \
 	fi
 
 ifeq ($(CONFIG_DRIVERS_EFI_UPDATE_CAPSULES),y)
@@ -379,7 +391,7 @@ print:
 		-e 's/s /Build:          Silent/' \
 		-e 's/t /Toolchain:      /'
 
-prep: $(EDK2_PATH) $(EDK2_PLATFORMS_PATH) clean checktools logo gop_driver ipxe_rom
+prep: $(EDK2_PATH) $(EDK2_PLATFORMS_PATH) clean checktools logo ipxe_rom
 	cd $(WORKSPACE); \
 		source $(EDK2_PATH)/edksetup.sh; \
 		unset CC; $(MAKE) -C $(EDK2_PATH)/BaseTools 2>&1; \

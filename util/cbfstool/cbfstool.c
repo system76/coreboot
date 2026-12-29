@@ -7,7 +7,11 @@
 #include <strings.h>
 #include <ctype.h>
 #include <unistd.h>
+#include <errno.h>
 #include <getopt.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 #include "common.h"
 #include "cbfs.h"
 #include "cbfs_image.h"
@@ -24,6 +28,8 @@
 #include <commonlib/region.h>
 #include <vboot_host.h>
 
+#define ECBFS_HEADROOM   4096
+
 struct command {
 	const char *name;
 	const char *optstring;
@@ -39,12 +45,14 @@ struct command {
 
 static struct param {
 	partitioned_file_t *image_file;
+	partitioned_file_t *ecbfs_image_file;
 	struct buffer *image_region;
 	const char *name;
 	const char *filename;
 	const char *fmap;
 	const char *region_name;
 	const char *source_region;
+	const char *ecbfs_dir;
 	const char *bootblock;
 	const char *ignore_sections;
 	const char *ucode_region;
@@ -118,30 +126,25 @@ static struct param {
 	.u64val = -1,
 };
 
-/* Indicates which CBFS is described by an mh_cache. Multiple firmware slots imply multiple
-   hash anchors, necessitating differentiating between them when caching. */
-enum mhc_kind {
-	MHC_NONE,    /* The cache is uninitialized. */
-	MHC_PRIMARY, /* Normal and always-present "COREBOOT" CBFS (separate or embedded
+/* Indicates which CBFS is described by an mh_anchor. Multiple firmware slots imply multiple
+   hash anchors, necessitating differentiating between them. */
+enum mha_kind {
+	MHA_NONE,    /* No metadata hash anchor is active. */
+	MHA_PRIMARY, /* Normal and always-present "COREBOOT" CBFS (separate or embedded
 			bootblock). */
-	MHC_SECONDARY /* Top Swap CBFS called "COREBOOT_B" with bootblock in "BOOTBLOCK_B". */
+	MHA_SECONDARY /* Top Swap CBFS called "COREBOOT_B" with bootblock in "BOOTBLOCK_B". */
 };
 
 /*
- * This "metadata_hash cache" caches the value and location of the CBFS metadata
- * hash embedded in the bootblock when CBFS verification is enabled. The first
- * call to get_mh_cache() searches for the cache by scanning the whole bootblock
- * for its 8-byte signature, later calls will just return the previously found
- * information again. If the cbfs_hash.algo member in the result is
- * VB2_HASH_INVALID, that means no metadata hash was found and this image does
- * not use CBFS verification.
+ * This structure holds the value and location of the CBFS metadata hash anchor
+ * embedded in the bootblock when CBFS verification is enabled.
  */
-struct mh_cache {
+struct mh_anchor {
 	const char *region;
 	size_t offset;
 	struct vb2_hash cbfs_hash;
 	platform_fixup_func fixup;
-	enum mhc_kind kind;
+	enum mha_kind kind;
 };
 
 static bool is_main_cbfs_region(const char *region_name)
@@ -150,181 +153,32 @@ static bool is_main_cbfs_region(const char *region_name)
 		strcmp(region_name, SECTION_NAME_SECONDARY_CBFS) == 0;
 }
 
-static enum mhc_kind derive_mhc_kind(const char *region_name)
+static bool is_ecbfs_region(const char *region_name)
 {
-	/* Only these two regions are specific to Top Swap. */
-	if (strcmp(region_name, SECTION_NAME_SECONDARY_CBFS) == 0 ||
-	    strcmp(region_name, SECTION_NAME_BOOTBLOCK_B) == 0)
-		return MHC_SECONDARY;
-
-	return MHC_PRIMARY;
+	return strncmp(region_name, "ECBFS_", 6) == 0;
 }
 
-static struct mh_cache *get_mh_cache(void)
+/* Returns the parent FMAP region name for an "ECBFS_"-prefixed region. */
+static const char *ecbfs_parent_region(const char *ecbfs_region_name)
 {
-	static struct mh_cache mhc;
-
-	/*
-	 * A single invocation of cbfstool can process regions that use different CBFS metadata.
-	 * Right now, the only such case is when Top Swap redundancy is in use. Check for Top
-	 * Swap region to decide if the cache can be reused.
-	 *
-	 * This implicitly checks whether the cache is initialized.
-	 */
-	const enum mhc_kind kind = derive_mhc_kind(param.region_name);
-	if (mhc.kind == kind)
-		return &mhc;
-
-	mhc.kind = kind;
-
-	const struct fmap *fmap = partitioned_file_get_fmap(param.image_file);
-	if (!fmap)
-		goto no_metadata_hash;
-
-	const char *bootblock_region = SECTION_NAME_BOOTBLOCK;
-	if (kind == MHC_SECONDARY)
-		bootblock_region = SECTION_NAME_BOOTBLOCK_B;
-
-	/* Find the metadata_hash container. If there is a "BOOTBLOCK" FMAP section, it's
-	   there. If not, it's a normal file in the primary CBFS section. */
-	size_t offset, size;
-	struct buffer buffer;
-	if (fmap_find_area(fmap, bootblock_region)) {
-		if (!partitioned_file_read_region(&buffer, param.image_file, bootblock_region))
-			goto no_metadata_hash;
-		mhc.region = bootblock_region;
-		offset = 0;
-		size = buffer.size;
-	} else {
-		if (kind != MHC_PRIMARY) {
-			/* Top Swap requires BOOTBLOCK_B region. */
-			ERROR("Malformed image: '%s' region is missing\n", bootblock_region);
-			goto no_metadata_hash;
-		}
-
-		struct cbfs_image cbfs;
-		struct cbfs_file *mh_container;
-		if (!partitioned_file_read_region(&buffer, param.image_file, SECTION_NAME_PRIMARY_CBFS))
-			goto no_metadata_hash;
-		mhc.region = SECTION_NAME_PRIMARY_CBFS;
-		if (cbfs_image_from_buffer(&cbfs, &buffer, param.headeroffset))
-			goto no_metadata_hash;
-		mh_container = cbfs_get_entry(&cbfs, "bootblock");
-		if (!mh_container || be32toh(mh_container->type) != CBFS_TYPE_BOOTBLOCK) {
-			/* Check for apu/amdfw file */
-			mh_container = cbfs_get_entry(&cbfs, "apu/amdfw");
-			if (!mh_container || be32toh(mh_container->type) != CBFS_TYPE_AMDFW)
-				goto no_metadata_hash;
-		}
-
-		offset = (void *)mh_container + be32toh(mh_container->offset) -
-			 buffer_get(&cbfs.buffer);
-		size = be32toh(mh_container->len);
-	}
-
-	/* Find and validate the metadata hash anchor inside the containing file and
-	   record its exact byte offset from the start of the FMAP region. */
-	struct metadata_hash_anchor *anchor = memmem(buffer_get(&buffer) + offset,
-			size, METADATA_HASH_ANCHOR_MAGIC, sizeof(anchor->magic));
-	if (anchor) {
-		if (!vb2_digest_size(anchor->cbfs_hash.algo)) {
-			ERROR("Unknown CBFS metadata hash type: %d\n",
-			      anchor->cbfs_hash.algo);
-			goto no_metadata_hash;
-		}
-		mhc.cbfs_hash = anchor->cbfs_hash;
-		mhc.offset = (void *)anchor - buffer_get(&buffer);
-		mhc.fixup = platform_fixups_probe(&buffer, mhc.offset,
-						  mhc.region);
-		return &mhc;
-	}
-
-no_metadata_hash:
-	mhc.cbfs_hash.algo = VB2_HASH_INVALID;
-	return &mhc;
+	assert(is_ecbfs_region(ecbfs_region_name));
+	return &ecbfs_region_name[sizeof("ECBFS_") - 1];
 }
 
-static void update_and_info(const char *name, void *dst, void *src, size_t size)
+static enum mha_kind derive_mha_kind(const char *region_name)
 {
-	if (!memcmp(dst, src, size))
-		return;
-	char *src_str = bintohex(src, size);
-	char *dst_str = bintohex(dst, size);
-	INFO("Updating %s from %s to %s\n", name, dst_str, src_str);
-	memcpy(dst, src, size);
-	free(src_str);
-	free(dst_str);
-}
+	if (is_ecbfs_region(region_name))
+		region_name = ecbfs_parent_region(region_name);
 
-static int update_anchor(struct mh_cache *mhc, uint8_t *fmap_hash)
-{
-	struct buffer buffer;
-	if (!partitioned_file_read_region(&buffer, param.image_file,
-					  mhc->region))
-		return -1;
-	struct metadata_hash_anchor *anchor = buffer_get(&buffer) + mhc->offset;
-	/* The metadata hash anchor should always still be where we left it. */
-	assert(!memcmp(anchor->magic, METADATA_HASH_ANCHOR_MAGIC,
-		      sizeof(anchor->magic)) &&
-	       anchor->cbfs_hash.algo == mhc->cbfs_hash.algo);
-	update_and_info("CBFS metadata hash", anchor->cbfs_hash.raw,
-		mhc->cbfs_hash.raw, vb2_digest_size(anchor->cbfs_hash.algo));
-	if (fmap_hash) {
-		update_and_info("FMAP hash",
-				metadata_hash_anchor_fmap_hash(anchor), fmap_hash,
-				vb2_digest_size(anchor->cbfs_hash.algo));
-	}
-	if (mhc->fixup && mhc->fixup(&buffer, mhc->offset) != 0)
-		return -1;
-	if (!partitioned_file_write_region(param.image_file, &buffer))
-		return -1;
-	return 0;
+	if (!strcmp(region_name, SECTION_NAME_SECONDARY_CBFS) ||
+	    !strcmp(region_name, SECTION_NAME_BOOTBLOCK_B))
+		return MHA_SECONDARY;
 
-}
+	if (!strcmp(region_name, SECTION_NAME_PRIMARY_CBFS) ||
+	    !strcmp(region_name, SECTION_NAME_BOOTBLOCK))
+		return MHA_PRIMARY;
 
-/* This should be called after every time CBFS metadata might have changed. It
-   will recalculate and update the metadata hash in the bootblock if needed. */
-static int maybe_update_metadata_hash(struct cbfs_image *cbfs)
-{
-	if (!is_main_cbfs_region(param.region_name))
-		return 0;  /* Metadata hash only embedded in primary CBFS. */
-
-	struct mh_cache *mhc = get_mh_cache();
-	if (mhc->cbfs_hash.algo == VB2_HASH_INVALID)
-		return 0;
-
-	enum cb_err err = cbfs_walk(cbfs, NULL, NULL, &mhc->cbfs_hash,
-				    CBFS_WALK_WRITEBACK_HASH);
-	if (err != CB_CBFS_NOT_FOUND) {
-		ERROR("Unexpected cbfs_walk() error %d\n", err);
-		return -1;
-	}
-
-	return update_anchor(mhc, NULL);
-}
-
-/* This should be called after every time the FMAP or the bootblock itself might
-   have changed, and will write the new FMAP hash into the metadata hash anchor
-   in the bootblock if required (usually when the bootblock is first added). */
-static int maybe_update_fmap_hash(void)
-{
-	if (strcmp(param.region_name, SECTION_NAME_BOOTBLOCK) &&
-	    strcmp(param.region_name, SECTION_NAME_BOOTBLOCK_B) &&
-	    strcmp(param.region_name, SECTION_NAME_FMAP) &&
-	    param.type != CBFS_TYPE_BOOTBLOCK &&
-	    param.type != CBFS_TYPE_AMDFW)
-		return 0;	/* FMAP and bootblock didn't change. */
-
-	struct mh_cache *mhc = get_mh_cache();
-	if (mhc->cbfs_hash.algo == VB2_HASH_INVALID)
-		return 0;
-
-	struct vb2_hash fmap_hash;
-	const struct fmap *fmap = partitioned_file_get_fmap(param.image_file);
-	if (!fmap || vb2_hash_calculate(false, fmap, fmap_size(fmap),
-					mhc->cbfs_hash.algo, &fmap_hash))
-		return -1;
-	return update_anchor(mhc, fmap_hash.raw);
+	return MHA_NONE;
 }
 
 static bool verification_exclude(enum cbfs_type type)
@@ -340,15 +194,199 @@ static bool verification_exclude(enum cbfs_type type)
 	}
 }
 
+static int setup_mh_anchor(struct mh_anchor *mha, bool need_hash_algo)
+{
+	memset(mha, 0, sizeof(*mha));
+	mha->kind = MHA_NONE;
+	mha->cbfs_hash.algo = VB2_HASH_INVALID;
+
+	if (verification_exclude(param.type)) {
+		if (param.hash != VB2_HASH_INVALID) {
+			ERROR("Cannot specify hash for excluded file type\n");
+			return -1;
+		}
+		need_hash_algo = false;
+	}
+
+	const struct fmap *fmap = partitioned_file_get_fmap(param.image_file);
+	if (!fmap)
+		return 0;
+
+	const enum mha_kind kind = derive_mha_kind(param.region_name);
+	if (kind == MHA_NONE && !need_hash_algo)
+		return 0;
+
+	const char *bootblock_region = SECTION_NAME_BOOTBLOCK;
+	if (kind == MHA_SECONDARY)
+		bootblock_region = SECTION_NAME_BOOTBLOCK_B;
+
+	/* Find the metadata_hash container. If there is a "BOOTBLOCK" FMAP section, it's
+	   there. If not, it's a normal file in the primary CBFS section. */
+	size_t offset, size;
+	struct buffer buffer;
+	if (fmap_find_area(fmap, bootblock_region)) {
+		if (!partitioned_file_read_region(&buffer, param.image_file, bootblock_region))
+			return 0;
+		mha->region = bootblock_region;
+		offset = 0;
+		size = buffer.size;
+	} else {
+		if (kind == MHA_SECONDARY) {
+			/* Top Swap requires BOOTBLOCK_B region. */
+			ERROR("Malformed image: '%s' region is missing\n", bootblock_region);
+			return -1;
+		}
+
+		struct cbfs_image cbfs;
+		struct cbfs_file *mh_container;
+		if (!partitioned_file_read_region(&buffer, param.image_file,
+						  SECTION_NAME_PRIMARY_CBFS))
+			return 0;
+		mha->region = SECTION_NAME_PRIMARY_CBFS;
+		if (cbfs_image_from_buffer(&cbfs, &buffer, param.headeroffset))
+			return 0;
+		mh_container = cbfs_get_entry(&cbfs, "bootblock");
+		if (!mh_container || be32toh(mh_container->type) != CBFS_TYPE_BOOTBLOCK) {
+			/* Check for apu/amdfw file */
+			mh_container = cbfs_get_entry(&cbfs, "apu/amdfw");
+			if (!mh_container || be32toh(mh_container->type) != CBFS_TYPE_AMDFW)
+				return 0;
+		}
+
+		offset = (void *)mh_container + be32toh(mh_container->offset) -
+			 buffer_get(&cbfs.buffer);
+		size = be32toh(mh_container->len);
+	}
+
+	/* Find and validate the metadata hash anchor inside the containing file and
+	   record its exact byte offset from the start of the FMAP region. */
+	struct metadata_hash_anchor *anchor = memmem(buffer_get(&buffer) + offset,
+			size, METADATA_HASH_ANCHOR_MAGIC, sizeof(anchor->magic));
+	if (!anchor)
+		return 0;
+
+	if (!vb2_digest_size(anchor->cbfs_hash.algo)) {
+		ERROR("Unknown CBFS metadata hash type: %d\n",
+		      anchor->cbfs_hash.algo);
+		return -1;
+	}
+
+	mha->kind = kind;
+	mha->cbfs_hash = anchor->cbfs_hash;
+	if (kind != MHA_NONE) {
+		mha->offset = (void *)anchor - buffer_get(&buffer);
+		mha->fixup = platform_fixups_probe(&buffer, mha->offset, mha->region);
+	}
+
+	if (!verification_exclude(param.type)) {
+		if (param.hash == VB2_HASH_INVALID) {
+			param.hash = mha->cbfs_hash.algo;
+		} else if (param.hash != mha->cbfs_hash.algo) {
+			ERROR("Cannot specify hash %s that's different from metadata hash algorithm %s\n",
+			      vb2_get_hash_algorithm_name(param.hash),
+			      vb2_get_hash_algorithm_name(mha->cbfs_hash.algo));
+			return -1;
+		}
+	}
+
+	return 0;
+}
+
+static void update_and_info(const char *name, void *dst, void *src, size_t size)
+{
+	if (!memcmp(dst, src, size))
+		return;
+	char *src_str = bintohex(src, size);
+	char *dst_str = bintohex(dst, size);
+	INFO("Updating %s from %s to %s\n", name, dst_str, src_str);
+	memcpy(dst, src, size);
+	free(src_str);
+	free(dst_str);
+}
+
+/* Recalculates and updates the CBFS metadata hash and/or FMAP hash in the
+   metadata hash anchor if the current operation may have affected them. */
+static int update_mh_anchor(struct mh_anchor *mha)
+{
+	const char *cbfs_region = param.ecbfs_image_file
+		? ecbfs_parent_region(param.region_name)
+		: param.region_name;
+	bool update_cbfs = is_main_cbfs_region(cbfs_region);
+	bool update_fmap = !strcmp(param.region_name, SECTION_NAME_BOOTBLOCK) ||
+			   !strcmp(param.region_name, SECTION_NAME_BOOTBLOCK_B) ||
+			   param.type == CBFS_TYPE_BOOTBLOCK ||
+			   param.type == CBFS_TYPE_AMDFW;
+
+	if (!update_cbfs && !update_fmap)
+		return 0;
+
+	if (update_cbfs) {
+		struct buffer cbfs_buf;
+		if (!partitioned_file_read_region(&cbfs_buf, param.image_file,
+						  cbfs_region))
+			return -1;
+		struct cbfs_image cbfs;
+		if (cbfs_image_from_buffer(&cbfs, &cbfs_buf,
+					   HEADER_OFFSET_UNKNOWN))
+			return -1;
+		enum cb_err err = cbfs_walk(&cbfs, NULL, NULL, &mha->cbfs_hash,
+					    CBFS_WALK_WRITEBACK_HASH);
+		if (err != CB_CBFS_NOT_FOUND) {
+			ERROR("Unexpected cbfs_walk() error %d\n", err);
+			return -1;
+		}
+	}
+
+	struct buffer buffer;
+
+	if (!partitioned_file_read_region(&buffer, param.image_file, mha->region))
+		return -1;
+	struct metadata_hash_anchor *anchor = buffer_get(&buffer) + mha->offset;
+	/* The metadata hash anchor should always still be where we left it. */
+	assert(!memcmp(anchor->magic, METADATA_HASH_ANCHOR_MAGIC,
+		       sizeof(anchor->magic)) &&
+	       anchor->cbfs_hash.algo == mha->cbfs_hash.algo);
+
+	if (update_cbfs)
+		update_and_info("CBFS metadata hash", anchor->cbfs_hash.raw,
+				mha->cbfs_hash.raw,
+				vb2_digest_size(anchor->cbfs_hash.algo));
+
+	if (update_fmap) {
+		struct vb2_hash fmap_hash;
+		const struct fmap *fmap = partitioned_file_get_fmap(param.image_file);
+		if (!fmap || vb2_hash_calculate(false, fmap, fmap_size(fmap),
+						mha->cbfs_hash.algo, &fmap_hash))
+			return -1;
+		update_and_info("FMAP hash",
+				metadata_hash_anchor_fmap_hash(anchor),
+				fmap_hash.raw,
+				vb2_digest_size(anchor->cbfs_hash.algo));
+	}
+
+	if (mha->fixup && mha->fixup(&buffer, mha->offset) != 0)
+		return -1;
+	if (!partitioned_file_write_region(param.image_file, &buffer))
+		return -1;
+	return 0;
+}
+
 static bool region_is_flashmap(const char *region)
 {
-	return partitioned_file_region_check_magic(param.image_file, region,
+	if (param.ecbfs_image_file)
+		return false;
+
+	return !strcmp(region, SECTION_NAME_FMAP) ||
+	       partitioned_file_region_check_magic(param.image_file, region,
 					FMAP_SIGNATURE, strlen(FMAP_SIGNATURE));
 }
 
 /* @return Same as cbfs_is_valid_cbfs(), but for a named region. */
 static bool region_is_modern_cbfs(const char *region)
 {
+	if (param.ecbfs_image_file)
+		return true;
+
 	return partitioned_file_region_check_magic(param.image_file, region,
 				CBFS_FILE_MAGIC, strlen(CBFS_FILE_MAGIC));
 }
@@ -706,9 +744,8 @@ static int cbfs_add_integer_component(const char *name,
 	if (!header)
 		goto done;
 
-	enum vb2_hash_algorithm algo = get_mh_cache()->cbfs_hash.algo;
-	if (algo != VB2_HASH_INVALID)
-		if (cbfs_add_file_hash(header, &buffer, algo)) {
+	if (param.hash != VB2_HASH_INVALID)
+		if (cbfs_add_file_hash(header, &buffer, param.hash)) {
 			ERROR("couldn't add hash for '%s'\n", name);
 			goto done;
 		}
@@ -719,7 +756,7 @@ static int cbfs_add_integer_component(const char *name,
 		goto done;
 	}
 
-	ret = maybe_update_metadata_hash(&image);
+	ret = 0;
 
 done:
 	free(header);
@@ -787,6 +824,11 @@ static int cbfs_add_master_header(void)
 	size_t offset;
 	size_t size;
 	void *h_loc;
+
+	if (param.ecbfs_image_file) {
+		ERROR("Cannot add master header to external CBFS.\n");
+		return 1;
+	}
 
 	if (cbfs_image_from_buffer(&image, param.image_region,
 		param.headeroffset)) {
@@ -859,7 +901,7 @@ static int cbfs_add_master_header(void)
 			goto done;
 	}
 
-	ret = maybe_update_metadata_hash(&image);
+	ret = 0;
 
 done:
 	free(header);
@@ -903,6 +945,28 @@ static int add_topswap_bootblock(struct buffer *buffer, uint32_t *offset)
 
 	 /* Update the location (offset) of bootblock in the region */
 	return convert_region_offset(buffer_size(buffer), offset);
+}
+
+/*
+ * Extended CBFS is currently only supported in libpayload (payload stage).
+ * Therefore, disallow structural/unverifiable types as well as stages and
+ * early firmware components that are accessed by hardware or coreboot prior
+ * to the payload.
+ */
+static bool is_valid_ecbfs_type(enum cbfs_type type)
+{
+	switch (type) {
+	case CBFS_TYPE_SELF:
+	case CBFS_TYPE_FIT_PAYLOAD:
+	case CBFS_TYPE_OPTIONROM:
+	case CBFS_TYPE_BOOTSPLASH:
+	case CBFS_TYPE_RAW:
+	case CBFS_TYPE_EFI:
+	case CBFS_TYPE_STRUCT:
+		return true;
+	default:
+		return false;
+	}
 }
 
 static int cbfs_add_component(const char *filename,
@@ -955,6 +1019,18 @@ static int cbfs_add_component(const char *filename,
 		return 1;
 	}
 
+	if (param.ecbfs_image_file) {
+		if (!is_valid_ecbfs_type(param.type)) {
+			ERROR("File type 0x%x is not supported in external CBFS.\n",
+			      param.type);
+			return 1;
+		}
+		if (param.stage_xip) {
+			ERROR("Cannot specify XIP for external CBFS.\n");
+			return 1;
+		}
+	}
+
 	struct cbfs_image image;
 	if (cbfs_image_from_buffer(&image, param.image_region, headeroffset))
 		return 1;
@@ -974,23 +1050,6 @@ static int cbfs_add_component(const char *filename,
 		cbfs_create_file_header(param.type, buffer.size, name);
 	if (!header)
 		goto error;
-
-	/* Bootblock and CBFS header should never have file hashes. When adding
-	   the bootblock it is important that we *don't* look up the metadata
-	   hash yet (before it is added) or we'll cache an outdated result. */
-	if (!verification_exclude(param.type)) {
-		enum vb2_hash_algorithm mh_algo = get_mh_cache()->cbfs_hash.algo;
-		if (mh_algo != VB2_HASH_INVALID && param.hash != mh_algo) {
-			if (param.hash == VB2_HASH_INVALID) {
-				param.hash = mh_algo;
-			} else {
-				ERROR("Cannot specify hash %s that's different from metadata hash algorithm %s\n",
-				      vb2_get_hash_algorithm_name(param.hash),
-				      vb2_get_hash_algorithm_name(mh_algo));
-				goto error;
-			}
-		}
-	}
 
 	/*
 	 * Check if Intel CPU topswap is specified this will require a
@@ -1077,8 +1136,7 @@ static int cbfs_add_component(const char *filename,
 
 	free(header);
 	buffer_delete(&buffer);
-
-	return maybe_update_metadata_hash(&image) || maybe_update_fmap_hash();
+	return 0;
 
 error:
 	free(header);
@@ -1440,7 +1498,7 @@ static int cbfs_remove(void)
 		return 1;
 	}
 
-	return maybe_update_metadata_hash(&image);
+	return 0;
 }
 
 static int cbfs_create(void)
@@ -1596,6 +1654,150 @@ static int cbfs_layout(void)
 	return 0;
 }
 
+static int generate_ecbfs_mcache(struct buffer *mcache_buf,
+				 struct cbfs_image *ecbfs)
+{
+	size_t mcache_max_size = 64 * KiB;
+	if (buffer_create(mcache_buf, mcache_max_size,
+			  ECBFS_MCACHE_FILENAME) != 0)
+		return -1;
+
+	enum cb_err err = cbfs_mcache_build(ecbfs, buffer_get(mcache_buf),
+					    buffer_size(mcache_buf), NULL);
+	if (err != CB_SUCCESS) {
+		ERROR("Failed to build mcache (maybe too many files?): error %d\n", err);
+		buffer_delete(mcache_buf);
+		return -1;
+	}
+
+	size_t real_size = cbfs_mcache_real_size(buffer_get(mcache_buf),
+						 buffer_size(mcache_buf));
+	buffer_set_size(mcache_buf, real_size);
+
+	return 0;
+}
+
+static int add_ecbfs_mcache_to_main_cbfs(struct cbfs_image *cbfs,
+					 struct buffer *mcache_buf,
+					 const char *name)
+{
+	struct cbfs_file *header =
+		cbfs_create_file_header(CBFS_TYPE_ECBFS_MCACHE, buffer_size(mcache_buf),
+					name);
+	if (!header)
+		return -1;
+
+	if (param.hash != VB2_HASH_INVALID &&
+	    cbfs_add_file_hash(header, mcache_buf, param.hash)) {
+		ERROR("Failed to add hash to mcache header\n");
+		free(header);
+		return -1;
+	}
+
+	if (cbfs_add_entry(cbfs, mcache_buf, 0, header, 0) != 0) {
+		ERROR("Failed to add mcache entry\n");
+		free(header);
+		return -1;
+	}
+
+	free(header);
+	return 0;
+}
+
+static int update_ecbfs_mcache_in_main_cbfs(void)
+{
+	struct cbfs_image ecbfs;
+	if (cbfs_image_from_buffer(&ecbfs, param.image_region, 0) != 0) {
+		ERROR("Failed to build CBFS image from external region buffer\n");
+		return -1;
+	}
+
+	const char *main_region_name = ecbfs_parent_region(param.region_name);
+	struct buffer main_region_buf;
+	if (!partitioned_file_read_region(&main_region_buf, param.image_file,
+					  main_region_name)) {
+		ERROR("Cannot find main CBFS region corresponding to %s.\n",
+		      param.region_name);
+		return -1;
+	}
+
+	struct cbfs_image main_cbfs;
+	if (cbfs_image_from_buffer(&main_cbfs, &main_region_buf, 0) != 0) {
+		ERROR("Main region %s is not a valid CBFS\n", main_region_name);
+		return -1;
+	}
+
+	struct buffer mcache_buf;
+	if (generate_ecbfs_mcache(&mcache_buf, &ecbfs) != 0)
+		return -1;
+
+	const char *mcache_file_name = ECBFS_MCACHE_FILENAME;
+
+	if (cbfs_get_entry(&main_cbfs, mcache_file_name)) {
+		if (cbfs_remove_entry(&main_cbfs, mcache_file_name) != 0) {
+			ERROR("Failed to remove old mcache from %s\n",
+			      main_region_name);
+			buffer_delete(&mcache_buf);
+			return -1;
+		}
+	}
+
+	/*
+	 * Only add ecbfs_mcache if there is at least one file in the extended CBFS.
+	 * An empty mcache is only 4 bytes (MCACHE_MAGIC_END).
+	 */
+	if (buffer_size(&mcache_buf) > sizeof(uint32_t)) {
+		if (add_ecbfs_mcache_to_main_cbfs(&main_cbfs, &mcache_buf,
+						  mcache_file_name) != 0) {
+			buffer_delete(&mcache_buf);
+			return -1;
+		}
+	}
+
+	buffer_delete(&mcache_buf);
+
+	if (!partitioned_file_write_region(param.image_file, &main_region_buf)) {
+		ERROR("Failed to write main region %s back\n", main_region_name);
+		return -1;
+	}
+
+	return 0;
+}
+
+static int verify_ecbfs_mcache(struct cbfs_image *ecbfs)
+{
+	const char *main_region_name = ecbfs_parent_region(param.region_name);
+	struct buffer main_region_buf;
+
+	if (!partitioned_file_read_region(&main_region_buf, param.image_file,
+					  main_region_name)) {
+		ERROR("Cannot find main CBFS region corresponding to %s.\n",
+		      param.region_name);
+		return -1;
+	}
+
+	struct cbfs_image main_cbfs;
+	if (cbfs_image_from_buffer(&main_cbfs, &main_region_buf, 0) != 0) {
+		ERROR("Main region %s is not a valid CBFS\n", main_region_name);
+		return -1;
+	}
+
+	struct buffer mcache_buf;
+	if (generate_ecbfs_mcache(&mcache_buf, ecbfs) != 0)
+		return -1;
+
+	struct cbfs_file *entry = cbfs_get_entry(&main_cbfs, ECBFS_MCACHE_FILENAME);
+	int ret = 0;
+
+	if (!entry || be32toh(entry->len) != buffer_size(&mcache_buf) ||
+	    memcmp(CBFS_SUBHEADER(entry), buffer_get(&mcache_buf),
+		   buffer_size(&mcache_buf)) != 0)
+		ret = -1;
+
+	buffer_delete(&mcache_buf);
+	return ret;
+}
+
 static enum cb_err verify_walker(__always_unused cbfs_dev_t dev, size_t offset,
 				 const union cbfs_mdata *mdata, size_t already_read, void *arg)
 {
@@ -1630,11 +1832,13 @@ static int cbfs_print(void)
 
 	if (verbose) {
 		const char *verification_state = "fully valid";
-		struct mh_cache *mhc = get_mh_cache();
-		if (mhc->cbfs_hash.algo == VB2_HASH_INVALID)
+		struct mh_anchor mha = { .kind = MHA_NONE };
+		if (setup_mh_anchor(&mha, true))
+			return 1;
+		if (mha.cbfs_hash.algo == VB2_HASH_INVALID)
 			return 0;
 
-		struct vb2_hash real_hash = { .algo = mhc->cbfs_hash.algo };
+		struct vb2_hash real_hash = { .algo = mha.cbfs_hash.algo };
 		enum cb_err err = cbfs_walk(&image, verify_walker, buffer_get(&image.buffer),
 					    &real_hash, CBFS_WALK_WRITEBACK_HASH);
 		if (err == CB_CBFS_HASH_MISMATCH)
@@ -1643,18 +1847,26 @@ static int cbfs_print(void)
 			verification_state = "missing file hashes";
 		char *hash_str = bintohex(real_hash.raw,
 				vb2_digest_size(real_hash.algo));
-		printf("[METADATA HASH]\t%s:%s",
-		       vb2_get_hash_algorithm_name(real_hash.algo), hash_str);
+		const char *mhash_state = "";
 		if (is_main_cbfs_region(param.region_name)) {
-			if (!memcmp(mhc->cbfs_hash.raw, real_hash.raw,
+			if (!memcmp(mha.cbfs_hash.raw, real_hash.raw,
 				    vb2_digest_size(real_hash.algo))) {
-				printf(":valid");
+				mhash_state = ":valid";
 			} else {
-				printf(":invalid");
+				mhash_state = ":invalid";
 				verification_state = "invalid metadata hash";
 			}
+		} else if (param.ecbfs_image_file) {
+			if (!verify_ecbfs_mcache(&image)) {
+				mhash_state = ":valid";
+			} else {
+				mhash_state = ":invalid";
+				verification_state = "invalid ecbfs_mcache";
+			}
 		}
-		printf("\n");
+		printf("[METADATA HASH]\t%s:%s%s\n",
+		       vb2_get_hash_algorithm_name(real_hash.algo), hash_str,
+		       mhash_state);
 		printf("[CBFS VERIFICATION (%s)]\t%s\n", param.region_name, verification_state);
 		free(hash_str);
 	}
@@ -1757,8 +1969,7 @@ static int cbfs_write(void)
 	memcpy(param.image_region->data + offset, new_content.data,
 							new_content.size);
 	buffer_delete(&new_content);
-
-	return maybe_update_fmap_hash();
+	return 0;
 }
 
 static int cbfs_read(void)
@@ -1782,6 +1993,11 @@ static int cbfs_copy(void)
 
 	if (!param.source_region) {
 		ERROR("You need to specify -R/--source-region.\n");
+		return 1;
+	}
+
+	if (is_ecbfs_region(param.source_region) || param.ecbfs_image_file) {
+		ERROR("Copying to or from extended CBFS regions is not supported\n");
 		return 1;
 	}
 
@@ -1840,27 +2056,247 @@ static int cbfs_truncate(void)
 	return result;
 }
 
+static bool command_adds_entry(const struct command *cmd)
+{
+	return cmd->function == cbfs_add ||
+	       cmd->function == cbfs_add_flat_binary ||
+	       cmd->function == cbfs_add_payload ||
+	       cmd->function == cbfs_add_stage ||
+	       cmd->function == cbfs_add_integer;
+}
+
+static bool command_modifies_ecbfs(const struct command *cmd)
+{
+	return param.ecbfs_image_file &&
+	       (command_adds_entry(cmd) ||
+		cmd->function == cbfs_remove ||
+		cmd->function == cbfs_compact);
+}
+
+static ssize_t get_additional_data_size(const struct command *cmd)
+{
+	/* Read-only commands don't expand existing external file */
+	if (!cmd->modifies_region)
+		return 0;
+
+	if (param.filename) {
+		struct stat st;
+		if (stat(param.filename, &st) != 0) {
+			ERROR("Failed to stat '%s'\n", param.filename);
+			return -1;
+		}
+		return st.st_size + ECBFS_HEADROOM;
+	}
+
+	/* Fixed-size additions (e.g. add-int) or removals/compacting */
+	return ECBFS_HEADROOM;
+}
+
+static int expand_ecbfs_file(partitioned_file_t *file, size_t data_size)
+{
+	/* If no data is being added (e.g. read-only, create), no expansion needed */
+	if (data_size == 0)
+		return 0;
+
+	size_t old_size = partitioned_file_total_size(file);
+	/*
+	 * cbfs_expand_to_region() assumes the region buffer size is a multiple
+	 * of CBFS_ALIGNMENT; an unaligned size makes cbfs_find_next_entry()
+	 * round past the end of the buffer during cbfs_add_entry_at().
+	 */
+	size_t new_size = ALIGN_UP(old_size + data_size, CBFS_ALIGNMENT);
+
+	if (!partitioned_file_realloc_flat(file, new_size))
+		return -1;
+
+	/*
+	 * partitioned_file_read_flat() returns a shallow view into file's
+	 * backing memory buffer, so cbfs_expand_to_region() updates it in
+	 * place and main() writes it back to disk after the command runs.
+	 */
+	struct buffer temp_buf;
+	if (!partitioned_file_read_flat(&temp_buf, file))
+		return -1;
+
+	if (cbfs_expand_to_region(&temp_buf) != 0)
+		return -1;
+
+	return 0;
+}
+
+static int compact_ecbfs_buffer(struct buffer *region)
+{
+	uint32_t new_size;
+	if (cbfs_truncate_space(region, &new_size) != 0) {
+		ERROR("Failed to compact external CBFS buffer\n");
+		return -1;
+	}
+
+	buffer_set_size(region, new_size);
+	return 0;
+}
+
+static int get_ecbfs_paths(const char *image_name, const char *region_name,
+			   char *dir_buf, size_t dir_sz,
+			   char *file_buf, size_t file_sz)
+{
+	int len;
+
+	if (param.ecbfs_dir)
+		len = snprintf(dir_buf, dir_sz, "%s", param.ecbfs_dir);
+	else
+		len = snprintf(dir_buf, dir_sz, "%s.ecbfs", image_name);
+	if (len < 0 || (size_t)len >= dir_sz) {
+		ERROR("Extended CBFS directory path is too long\n");
+		return -1;
+	}
+
+	len = snprintf(file_buf, file_sz, "%s/%s.bin", dir_buf, region_name);
+	if (len < 0 || (size_t)len >= file_sz) {
+		ERROR("Extended CBFS file path is too long\n");
+		return -1;
+	}
+
+	return 0;
+}
+
+static int remove_ecbfs_dir_if_empty(const char *dir)
+{
+	/* Keep the directory if other extended CBFS files still reside in it. */
+	if (rmdir(dir) == -1 && errno != ENOTEMPTY && errno != EEXIST) {
+		perror(dir);
+		return -1;
+	}
+	return 0;
+}
+
+static int delete_ecbfs_file(const char *image_name, const char *region_name)
+{
+	char dir[PATH_MAX];
+	char ecbfs_file_path[PATH_MAX];
+
+	if (get_ecbfs_paths(image_name, region_name, dir, sizeof(dir),
+			    ecbfs_file_path, sizeof(ecbfs_file_path)) != 0)
+		return -1;
+
+	if (unlink(ecbfs_file_path) == -1) {
+		perror(ecbfs_file_path);
+		return -1;
+	}
+
+	return remove_ecbfs_dir_if_empty(dir);
+}
+
+static int finalize_ecbfs_region(const char *image_name, const char *region_name,
+				 partitioned_file_t **ecbfs_file,
+				 struct buffer *image_region)
+{
+	if (compact_ecbfs_buffer(image_region) != 0)
+		return -1;
+
+	if (buffer_size(image_region) == 0) {
+		partitioned_file_close(*ecbfs_file);
+		*ecbfs_file = NULL;
+		return delete_ecbfs_file(image_name, region_name);
+	}
+
+	if (!partitioned_file_write_flat(*ecbfs_file, image_region))
+		return -1;
+
+	return 0;
+}
+
+static partitioned_file_t *open_ecbfs_file(const char *image_name,
+					   const char *region_name,
+					   const struct command *cmd,
+					   bool *created_new)
+{
+	char dir[PATH_MAX];
+	char ecbfs_file_path[PATH_MAX];
+
+	*created_new = false;
+	if (get_ecbfs_paths(image_name, region_name, dir, sizeof(dir),
+			    ecbfs_file_path, sizeof(ecbfs_file_path)) != 0)
+		return NULL;
+
+	if (access(ecbfs_file_path, F_OK) != 0) {
+		if (!command_adds_entry(cmd)) {
+			ERROR("Extended CBFS file '%s' does not exist\n",
+			      ecbfs_file_path);
+			return NULL;
+		}
+		ssize_t data_size = get_additional_data_size(cmd);
+		if (data_size < 0)
+			return NULL;
+		if (mkdir(dir, 0755) == -1 && errno != EEXIST) {
+			perror(dir);
+			return NULL;
+		}
+		partitioned_file_t *file = partitioned_file_create_flat(ecbfs_file_path,
+									data_size);
+		if (!file) {
+			ERROR("Failed to create external file %s\n", ecbfs_file_path);
+			remove_ecbfs_dir_if_empty(dir);
+			return NULL;
+		}
+		/* Formats file's backing buffer in place; written out in main(). */
+		struct cbfs_image image = {};
+		if (!partitioned_file_read_flat(&image.buffer, file) ||
+		    cbfs_image_create(&image, buffer_size(&image.buffer)) != 0) {
+			ERROR("Failed to format external CBFS %s\n", ecbfs_file_path);
+			partitioned_file_close(file);
+			delete_ecbfs_file(image_name, region_name);
+			return NULL;
+		}
+		*created_new = true;
+		return file;
+	}
+
+	partitioned_file_t *file = partitioned_file_reopen(ecbfs_file_path,
+							   cmd->modifies_region);
+	if (!file) {
+		ERROR("Failed to open external file %s\n", ecbfs_file_path);
+		return NULL;
+	}
+
+	/*
+	 * Read-only commands (e.g. extract, print) do not modify the image
+	 * and do not need buffer expansion.
+	 */
+	if (!cmd->modifies_region)
+		return file;
+
+	ssize_t data_size = get_additional_data_size(cmd);
+	if (data_size < 0 || expand_ecbfs_file(file, data_size) != 0) {
+		ERROR("Failed to expand %s ECBFS file\n", ecbfs_file_path);
+		partitioned_file_close(file);
+		return NULL;
+	}
+
+	return file;
+}
+
 static const struct command commands[] = {
-	{"add", "H:r:f:n:t:c:b:a:p:yvA:j:gh?", cbfs_add, true, true},
-	{"add-flat-binary", "H:r:f:n:l:e:c:b:p:vA:gh?", cbfs_add_flat_binary,
+	{"add", "H:r:f:n:t:c:b:a:p:yvA:j:gh?X:", cbfs_add, true, true},
+	{"add-flat-binary", "H:r:f:n:l:e:c:b:p:vA:gh?X:", cbfs_add_flat_binary,
 				true, true},
-	{"add-payload", "H:r:f:n:c:b:a:C:I:p:vA:gh?", cbfs_add_payload,
+	{"add-payload", "H:r:f:n:c:b:a:C:I:p:vA:gh?X:", cbfs_add_payload,
 				true, true},
-	{"add-stage", "a:H:r:f:n:t:c:b:P:QS:p:yvA:gh?", cbfs_add_stage,
+	{"add-stage", "a:H:r:f:n:t:c:b:P:QS:p:yvA:gh?X:", cbfs_add_stage,
 				true, true},
-	{"add-int", "H:r:i:n:b:vgh?", cbfs_add_integer, true, true},
-	{"add-master-header", "H:r:vh?j:", cbfs_add_master_header, true, true},
-	{"compact", "r:h?", cbfs_compact, true, true},
-	{"copy", "r:R:h?", cbfs_copy, true, true},
-	{"create", "M:r:s:B:b:H:o:m:vh?", cbfs_create, true, true},
-	{"extract", "H:r:m:n:f:Uvh?", cbfs_extract, true, false},
+	{"add-int", "H:r:i:n:b:vgh?X:", cbfs_add_integer, true, true},
+	{"add-master-header", "H:r:vh?j:X:", cbfs_add_master_header, true, true},
+	{"compact", "r:h?X:", cbfs_compact, true, true},
+	{"copy", "r:R:h?X:", cbfs_copy, true, true},
+	{"create", "M:r:s:B:b:H:o:m:vh?X:", cbfs_create, true, true},
+	{"extract", "H:r:m:n:f:Uvh?X:", cbfs_extract, true, false},
 	{"layout", "wvh?", cbfs_layout, false, false},
-	{"print", "H:r:vkh?", cbfs_print, true, false},
-	{"read", "r:f:vh?", cbfs_read, true, false},
-	{"remove", "H:r:n:vh?", cbfs_remove, true, true},
-	{"write", "r:f:i:Fudvh?", cbfs_write, true, true},
-	{"expand", "r:h?", cbfs_expand, true, true},
-	{"truncate", "r:h?", cbfs_truncate, true, true},
+	{"print", "H:r:vkh?X:", cbfs_print, true, false},
+	{"read", "r:f:vh?X:", cbfs_read, true, false},
+	{"remove", "H:r:n:vh?X:", cbfs_remove, true, true},
+	{"write", "r:f:i:Fudvh?X:", cbfs_write, true, true},
+	{"expand", "r:h?X:", cbfs_expand, true, true},
+	{"truncate", "r:h?X:", cbfs_truncate, true, true},
 };
 
 enum {
@@ -1910,6 +2346,7 @@ static struct option long_options[] = {
 	{"unprocessed",   no_argument,       0, 'U' },
 	{"ibb",           no_argument,       0, LONGOPT_IBB },
 	{"mmap",          required_argument, 0, LONGOPT_MMAP },
+	{"ecbfs-dir",     required_argument, 0, 'X' },
 	{NULL,            0,                 0,  0  }
 };
 
@@ -1941,6 +2378,11 @@ static int calculate_region_offsets(void)
 
 static int dispatch_command(struct command command)
 {
+	struct mh_anchor mha = { .kind = MHA_NONE };
+	bool may_add_new_mh_anchor = command.function == cbfs_write ||
+				     param.type == CBFS_TYPE_BOOTBLOCK ||
+				     param.type == CBFS_TYPE_AMDFW;
+
 	if (command.accesses_region) {
 		assert(param.image_file);
 
@@ -1948,8 +2390,16 @@ static int dispatch_command(struct command command)
 			INFO("Performing operation on '%s' region...\n",
 					param.region_name);
 		}
-		if (!partitioned_file_read_region(param.image_region,
-					param.image_file, param.region_name)) {
+
+		bool read_success;
+		if (param.ecbfs_image_file)
+			read_success = partitioned_file_read_flat(param.image_region,
+					param.ecbfs_image_file);
+		else
+			read_success = partitioned_file_read_region(param.image_region,
+					param.image_file, param.region_name);
+
+		if (!read_success) {
 			ERROR("The image will be left unmodified.\n");
 			return 1;
 		}
@@ -1975,6 +2425,13 @@ static int dispatch_command(struct command command)
 				ERROR("The image will be left unmodified.\n");
 				return 1;
 			}
+
+			if (command.function != cbfs_create &&
+			    !may_add_new_mh_anchor &&
+			    setup_mh_anchor(&mha,
+					    command_adds_entry(&command) ||
+					    command_modifies_ecbfs(&command)))
+				return 1;
 		}
 
 		/*
@@ -1994,6 +2451,16 @@ static int dispatch_command(struct command command)
 		return 1;
 	}
 
+	if (command.modifies_region && command.function != cbfs_create) {
+		if (command_modifies_ecbfs(&command) &&
+		    update_ecbfs_mcache_in_main_cbfs() != 0)
+			return 1;
+		if (may_add_new_mh_anchor && setup_mh_anchor(&mha, false))
+			return 1;
+		if (mha.kind != MHA_NONE && update_mh_anchor(&mha))
+			return 1;
+	}
+
 	return 0;
 }
 
@@ -2011,6 +2478,7 @@ static void usage(char *name)
 	     "  -g               Generate position and alignment arguments\n"
 	     "  -U               Unprocessed; don't decompress or make ELF\n"
 	     "  -v               Provide verbose output (-v=INFO -vv=DEBUG output)\n"
+	     "  -X, --ecbfs-dir  Directory for external CBFS region files\n"
 	     "  -h               Display this help message\n\n"
 	     "COMMANDs:\n"
 	     " add [-r image,regions] -f FILE -n NAME -t TYPE [-A hash] \\\n"
@@ -2351,6 +2819,9 @@ int main(int argc, char **argv)
 				if (decode_mmap_arg(optarg))
 					return 1;
 				break;
+			case 'X':
+				param.ecbfs_dir = optarg;
+				break;
 			case 'h':
 			case '?':
 				usage(argv[0]);
@@ -2385,6 +2856,7 @@ int main(int argc, char **argv)
 		if (!param.image_file)
 			return 1;
 
+		int ret = 1;
 		unsigned num_regions = 1;
 		for (const char *list = strchr(param.region_name, ','); list;
 						list = strchr(list + 1, ','))
@@ -2398,8 +2870,12 @@ int main(int argc, char **argv)
 		// since this behavior can be requested via its modifies_region
 		// field. Additionally, it should never free the region buffer,
 		// as that is performed automatically once it completes.
-		struct buffer image_regions[num_regions];
-		memset(image_regions, 0, sizeof(image_regions));
+		struct {
+			struct buffer buffer;
+			struct partitioned_file *ecbfs;
+			const char *name;
+			bool created_new;
+		} image_regions[num_regions] = {};
 
 		bool seen_primary_cbfs = false;
 		char region_name_scratch[strlen(param.region_name) + 1];
@@ -2409,19 +2885,52 @@ int main(int argc, char **argv)
 			if (!param.region_name) {
 				ERROR("Encountered illegal degenerate region name in -r list\n");
 				ERROR("The image will be left unmodified.\n");
-				partitioned_file_close(param.image_file);
-				return 1;
+				goto cleanup;
 			}
 
 			// "COREBOOT" CBFS region is a mandatory one.
 			if (strcmp(param.region_name, SECTION_NAME_PRIMARY_CBFS) == 0)
 				seen_primary_cbfs = true;
 
-			param.image_region = image_regions + region;
-			if (dispatch_command(commands[i])) {
-				partitioned_file_close(param.image_file);
-				return 1;
+			image_regions[region].name = param.region_name;
+			param.image_region = &image_regions[region].buffer;
+			param.ecbfs_image_file = NULL;
+
+			if (is_ecbfs_region(param.region_name)) {
+				if (commands[i].function == cbfs_create) {
+					ERROR("Explicit creation of extended CBFS region '%s' is not supported\n",
+					      param.region_name);
+					goto cleanup;
+				}
+
+				const struct fmap *fmap =
+					partitioned_file_get_fmap(param.image_file);
+				if (!fmap) {
+					ERROR("Extended CBFS regions not supported for legacy (non-FMAP) images\n");
+					goto cleanup;
+				}
+
+				const char *parent_region =
+					ecbfs_parent_region(param.region_name);
+				if (!region_is_modern_cbfs(parent_region)) {
+					ERROR("Parent region '%s' is not a valid CBFS\n",
+					      parent_region);
+					goto cleanup;
+				}
+
+				partitioned_file_t *ecbfs_file =
+					open_ecbfs_file(image_name, param.region_name,
+							&commands[i],
+							&image_regions[region].created_new);
+				if (!ecbfs_file)
+					goto cleanup;
+
+				image_regions[region].ecbfs = ecbfs_file;
+				param.ecbfs_image_file = ecbfs_file;
 			}
+
+			if (dispatch_command(commands[i]))
+				goto cleanup;
 
 			param.region_name = strtok(NULL, ",");
 		}
@@ -2430,27 +2939,41 @@ int main(int argc, char **argv)
 			ERROR("The creation -r list must include the mandatory '%s' section.\n",
 						SECTION_NAME_PRIMARY_CBFS);
 			ERROR("The image will be left unmodified.\n");
-			partitioned_file_close(param.image_file);
-			return 1;
+			goto cleanup;
 		}
 
 		if (commands[i].modifies_region) {
 			assert(param.image_file);
-			for (unsigned region = 0; region < num_regions;
-								++region) {
-
-				if (!partitioned_file_write_region(
-							param.image_file,
-						image_regions + region)) {
-					partitioned_file_close(
-							param.image_file);
-					return 1;
+			for (unsigned int region = 0; region < num_regions; ++region) {
+				struct buffer *image_region = &image_regions[region].buffer;
+				if (image_regions[region].ecbfs) {
+					if (finalize_ecbfs_region(image_name,
+							image_regions[region].name,
+							&image_regions[region].ecbfs,
+							image_region) != 0)
+						goto cleanup;
+				} else {
+					if (!partitioned_file_write_region(
+								param.image_file,
+							image_region)) {
+						goto cleanup;
+					}
 				}
 			}
 		}
 
+		ret = 0;
+cleanup:
 		partitioned_file_close(param.image_file);
-		return 0;
+		for (unsigned int j = 0; j < num_regions; ++j) {
+			if (image_regions[j].ecbfs) {
+				partitioned_file_close(image_regions[j].ecbfs);
+				if (ret != 0 && image_regions[j].created_new)
+					delete_ecbfs_file(image_name,
+							  image_regions[j].name);
+			}
+		}
+		return ret;
 	}
 
 	ERROR("Unknown command '%s'.\n", cmd);

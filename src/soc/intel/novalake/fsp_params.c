@@ -271,6 +271,10 @@ static void fill_fsps_microcode_params(FSP_S_CONFIG *s_cfg, const config_t *conf
 	if (!microcode)
 		return;
 
+	/* SoC specific check to skip re-loading of microcode */
+	if (soc_skip_ucode_update(get_current_microcode_rev(), get_microcode_rev(microcode)))
+		return;
+
 	length = get_microcode_size(microcode);
 	if (!length)
 		return;
@@ -316,9 +320,10 @@ static void fill_fsps_chipset_lockdown_params(FSP_S_CONFIG *s_cfg, const config_
 	/* Chipset Lockdown */
 	const bool lockdown_by_fsp = get_lockdown_config() == CHIPSET_LOCKDOWN_FSP;
 
-	s_cfg->PchLockDownGlobalSmi = lockdown_by_fsp;
+	s_cfg->PchLockDownGlobalSmi = lockdown_by_fsp &&
+		!CONFIG(SOC_INTEL_COMMON_BLOCK_SMM_DISABLE_BEFORE_OS);
 	s_cfg->PchLockDownBiosInterface = lockdown_by_fsp;
-	s_cfg->PchUnlockGpioPads = !lockdown_by_fsp;
+	s_cfg->PchUnlockGpioPads = 0;
 	s_cfg->RtcMemoryLock = lockdown_by_fsp;
 	s_cfg->SkipPamLock = !lockdown_by_fsp;
 

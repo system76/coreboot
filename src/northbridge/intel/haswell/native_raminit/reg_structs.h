@@ -62,6 +62,69 @@ union pci_capid0_b_reg {
 	uint32_t raw;
 };
 
+union ddr3_mr_0 {
+	struct __packed {
+		uint16_t burst_length     : 2; // Bits  1:0
+		uint16_t cas_latency_msb  : 1; // Bits  2:2
+		uint16_t read_burst_type  : 1; // Bits  3:3
+		uint16_t cas_latency_low  : 3; // Bits  6:4
+		uint16_t test_mode        : 1; // Bits  7:7
+		uint16_t dll_reset        : 1; // Bits  8:8
+		uint16_t write_recovery   : 3; // Bits 11:9
+		uint16_t precharge_pd_dll : 1; // Bits 12:12
+		uint16_t                  : 3; // Bits 15:13
+	};
+	uint16_t raw;
+};
+
+/*
+ * JESD79-3F (JEDEC DDR3 spec) refers to bit 0 of MR1 as 'DLL Enable'.
+ * However, its encoding is weird, and 'DLL Disable' makes more sense.
+ *
+ * Moreover, bit 5 is part of ODIC (Output Driver Impedance Control),
+ * but all encodings where MR1 bit 5 is 1 are reserved. Thus, omit it.
+ */
+union ddr3_mr_1 {
+	struct __packed {
+		uint16_t dll_disable      : 1; // Bits  0:0
+		uint16_t od_impedance_ctl : 1; // Bits  1:1
+		uint16_t odt_rtt_nom_low  : 1; // Bits  2:2
+		uint16_t additive_latency : 2; // Bits  4:3
+		uint16_t                  : 1; // Bits  5:5
+		uint16_t odt_rtt_nom_mid  : 1; // Bits  6:6
+		uint16_t wr_leveling_mode : 1; // Bits  7:7
+		uint16_t                  : 1; // Bits  8:8
+		uint16_t odt_rtt_nom_high : 1; // Bits  9:9
+		uint16_t                  : 1; // Bits 10:10
+		uint16_t t_dqs            : 1; // Bits 11:11
+		uint16_t q_off_enable     : 1; // Bits 12:12
+		uint16_t                  : 3; // Bits 15:13
+	};
+	uint16_t raw;
+};
+
+union ddr3_mr_2 {
+	struct __packed {
+		uint16_t partial_array_sr  : 3; // Bits  0:2
+		uint16_t cas_write_latency : 3; // Bits  5:3
+		uint16_t auto_self_refresh : 1; // Bits  6:6
+		uint16_t self_refresh_temp : 1; // Bits  7:7
+		uint16_t                   : 1; // Bits  8:8
+		uint16_t odt_rtt_wr        : 2; // Bits 10:9
+		uint16_t                   : 5; // Bits 15:11
+	};
+	uint16_t raw;
+};
+
+union ddr3_mr_3 {
+	struct __packed {
+		uint16_t mpr_loc  :  2; // Bits  1:0
+		uint16_t mpr_mode :  1; // Bits  2:2
+		uint16_t          : 13; // Bits 15:3
+	};
+	uint16_t raw;
+};
+
 union ddr_data_rx_train_rank_reg {
 	struct __packed {
 		uint32_t rcven : 9; // Bits  8:0
@@ -282,9 +345,9 @@ union ddr_comp_ctl_1_reg {
 
 union ddr_data_vref_adjust_reg {
 	struct __packed {
-		int32_t  ca_vref_ctrl     : 7;// Bits  6:0
-		int32_t  ch1_vref_ctrl    : 7;// Bits 13:7
-		int32_t  ch0_vref_ctrl    : 7;// Bits 20:14
+		int32_t  vref_ca_ctrl     : 7;// Bits  6:0
+		int32_t  vref_dq_ch1_ctrl : 7;// Bits 13:7
+		int32_t  vref_dq_ch0_ctrl : 7;// Bits 20:14
 		uint32_t en_dimm_vref_ca  : 1;// Bits 21:21
 		uint32_t en_dimm_vref_ch1 : 1;// Bits 22:22
 		uint32_t en_dimm_vref_ch0 : 1;// Bits 23:23
@@ -316,7 +379,7 @@ union ddr_data_vref_control_reg {
 	uint32_t raw;
 };
 
-union ddr_comp_vsshi_reg {
+union ddr_comp_vsshi_reg_hsw {
 	struct __packed {
 		uint32_t panic_drv_down_vref : 6; // Bits  5:0
 		uint32_t panic_drv_up_vref   : 6; // Bits 11:6
@@ -324,6 +387,19 @@ union ddr_comp_vsshi_reg {
 		uint32_t vt_slope_a          : 3; // Bits 19:17
 		uint32_t vt_slope_b          : 3; // Bits 22:20
 		uint32_t                     : 9; // Bits 31:23
+	};
+	uint32_t raw;
+};
+
+union ddr_comp_vsshi_reg_bdw {
+	struct __packed {
+		uint32_t panic_drv_up_vref   : 6; // Bits  5:0
+		uint32_t vt_offset           : 5; // Bits 10:6
+		uint32_t vt_slope_a          : 3; // Bits 13:11
+		uint32_t vt_slope_b          : 3; // Bits 16:14
+		uint32_t panic_comp_up_mult  : 7; // Bits 23:17
+		uint32_t panic_comp_dn_mult  : 7; // Bits 30:24
+		uint32_t                     : 1; // Bits 31:31
 	};
 	uint32_t raw;
 };
@@ -342,6 +418,38 @@ union ddr_comp_vsshi_control_reg {
 		uint32_t gain_boost      : 1; // Bits 22:22
 		uint32_t sel_code        : 1; // Bits 23:23
 		uint32_t output_code     : 8; // Bits 31:24
+	};
+	uint32_t raw;
+};
+
+union clk_pi_code_reg {
+	struct __packed {
+		uint32_t pi_0 : 7; // Bits  6:0
+		uint32_t pi_1 : 7; // Bits 13:7
+		uint32_t pi_2 : 7; // Bits 20:14
+		uint32_t pi_3 : 7; // Bits 27:21
+		uint32_t      : 4; // Bits 31:28
+	};
+	uint32_t raw;
+};
+
+union ctl_pi_code_reg {
+	struct __packed {
+		uint32_t pi_0     : 7; // Bits  6:0
+		uint32_t pi_1     : 7; // Bits 13:7
+		uint32_t pi_2     : 7; // Bits 20:14
+		uint32_t pi_3     : 7; // Bits 27:21
+		uint32_t xover_en : 1; // Bits 28:28
+		uint32_t          : 3; // Bits 31:29
+	};
+	uint32_t raw;
+};
+
+union cmd_pi_code_reg {
+	struct __packed {
+		uint32_t pi_0 :  7; // Bits  6:0
+		uint32_t pi_1 :  7; // Bits 13:7
+		uint32_t      : 18; // Bits 31:14
 	};
 	uint32_t raw;
 };
@@ -896,7 +1004,11 @@ union tc_srftp_reg {
 		uint32_t tXS_offset :  4; // Bits 15:12
 		uint32_t tZQOPER    : 10; // Bits 25:16
 		uint32_t            :  2; // Bits 27:26
-		uint32_t tMOD       :  4; // Bits 31:28
+		uint32_t tMOD_hsw   :  4; // Bits 31:28
+	};
+	struct __packed {
+		uint32_t            : 27; // Bits 26:0
+		uint32_t tMOD_bdw   :  5; // Bits 31:27
 	};
 	uint32_t raw;
 };
@@ -951,7 +1063,8 @@ union mad_dimm_reg {
 		uint32_t rank_interleave :  1;  // Bits 21:21
 		uint32_t enh_interleave  :  1;  // Bits 22:22
 		uint32_t                 :  1;  // Bits 23:23
-		uint32_t ecc_mode        :  2;  // Bits 25:24
+		uint32_t ecc_io_on       :  1;  // Bits 24:24
+		uint32_t ecc_logic_on    :  1;  // Bits 25:24
 		uint32_t hori_mode       :  1;  // Bits 26:26
 		uint32_t hori_address    :  3;  // Bits 29:27
 		uint32_t                 :  2;  // Bits 31:30
@@ -961,20 +1074,26 @@ union mad_dimm_reg {
 
 union mad_zr_reg {
 	struct __packed {
-		uint32_t             : 16; // Bits 15:0
-		uint32_t ch_b_double :  8; // Bits 23:16
-		uint32_t ch_b_single :  8; // Bits 31:24
+		uint32_t ch_b_single_bdw : 8; // Bits  7:0
+		uint32_t                 : 8; // Bits 15:8
+		uint32_t ch_b_double_hsw : 8; // Bits 23:16
+		uint32_t ch_b_single_hsw : 8; // Bits 31:24
 	};
 	uint32_t raw;
 };
 
 union channel_hash_reg {
 	struct __packed {
-		uint32_t addr_mask    : 14; // Bits 13:0
-		uint32_t              :  7; // Bits 20:14
-		uint32_t lsb_mask_bit :  2; // Bits 22:21
-		uint32_t enable       :  1; // Bits 23:23
-		uint32_t              :  8; // Bits 31:24
+		uint32_t addr_mask        : 14; // Bits 13:0
+		uint32_t                  :  7; // Bits 20:14
+		uint32_t lsb_mask_bit_hsw :  2; // Bits 22:21
+		uint32_t enable           :  1; // Bits 23:23
+		uint32_t                  :  8; // Bits 31:24
+	};
+	struct __packed {
+		uint32_t                  : 20; // Bits 19:0
+		uint32_t lsb_mask_bit_bdw :  3; // Bits 22:20
+		uint32_t                  :  9; // Bits 31:24
 	};
 	uint32_t raw;
 };

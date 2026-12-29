@@ -15,26 +15,20 @@ static void update_internal_clocks_on(struct sysinfo *ctrl)
 		if (!does_ch_exist(ctrl, channel))
 			continue;
 
+		struct channel_data *ch = &ctrl->ch[channel];
 		bool clocks_on = false;
 		for (uint8_t byte = 0; byte < ctrl->lanes; byte++) {
-			const union ddr_data_control_1_reg data_control_1 = {
-				.raw = ctrl->dq_control_1[channel][byte],
-			};
-			const int8_t o_on = data_control_1.odt_delay;
-			const int8_t s_on = data_control_1.sense_amp_delay;
-			const int8_t o_off = data_control_1.odt_duration;
-			const int8_t s_off = data_control_1.sense_amp_duration;
+			const int8_t o_on = ch->dq_ctrl_1[byte].odt_delay;
+			const int8_t s_on = ch->dq_ctrl_1[byte].sense_amp_delay;
+			const int8_t o_off = ch->dq_ctrl_1[byte].odt_duration;
+			const int8_t s_off = ch->dq_ctrl_1[byte].sense_amp_duration;
 			if (o_on + o_off >= 7 || s_on + s_off >= 7) {
 				clocks_on = true;
 				break;
 			}
 		}
-		union ddr_data_control_0_reg data_control_0 = {
-			.raw = ctrl->dq_control_0[channel],
-		};
-		data_control_0.internal_clocks_on = clocks_on;
-		ctrl->dq_control_0[channel] = data_control_0.raw;
-		mchbar_write32(DDR_DATA_ch_CONTROL_0(channel), data_control_0.raw);
+		ch->dq_ctrl_0.internal_clocks_on = clocks_on;
+		ddrio_write(ctrl, DDRIO_CTRL_0, channel, 0xff, ch->dq_ctrl_0.raw);
 	}
 }
 
@@ -45,6 +39,7 @@ static void update_sdll_length(struct sysinfo *ctrl)
 		if (!does_ch_exist(ctrl, channel))
 			continue;
 
+		struct channel_data *ch = &ctrl->ch[channel];
 		for (uint8_t byte = 0; byte < ctrl->lanes; byte++) {
 			uint8_t max_pi = 0;
 			for (uint8_t rank = 0; rank < NUM_SLOTRANKS; rank++) {
@@ -55,21 +50,16 @@ static void update_sdll_length(struct sysinfo *ctrl)
 				const uint8_t rx_dqs_n = ctrl->rxdqsn[channel][rank][byte];
 				max_pi = MAX(max_pi, MAX(rx_dqs_p, rx_dqs_n));
 			}
-			/* Update SDLL length for power savings */
-			union ddr_data_control_1_reg data_control_1 = {
-				.raw = ctrl->dq_control_1[channel][byte],
-			};
 			/* Calculate which segments to turn off */
-			data_control_1.sdll_segment_disable = (7 - (max_pi >> 3)) & ~1;
-			ctrl->dq_control_1[channel][byte] = data_control_1.raw;
-			mchbar_write32(DQ_CONTROL_1(channel, byte), data_control_1.raw);
+			ch->dq_ctrl_1[byte].sdll_segment_disable = (7 - (max_pi >> 3)) & ~1;
+			ddrio_write(ctrl, DDRIO_CTRL_1, channel, byte, ch->dq_ctrl_1[byte].raw);
 		}
 	}
 }
 
 static void set_rx_clk_stg_num(struct sysinfo *ctrl, const uint8_t channel)
 {
-	const uint8_t rcven_drift = ctrl->lpddr ? DIV_ROUND_UP(tDQSCK_DRIFT, ctrl->qclkps) : 1;
+	struct channel_data *ch = &ctrl->ch[channel];
 	uint8_t max_rcven = 0;
 	for (uint8_t rank = 0; rank < NUM_SLOTRANKS; rank++) {
 		if (!rank_in_ch(ctrl, rank, channel))
@@ -78,28 +68,23 @@ static void set_rx_clk_stg_num(struct sysinfo *ctrl, const uint8_t channel)
 		for (uint8_t byte = 0; byte < ctrl->lanes; byte++)
 			max_rcven = MAX(max_rcven, ctrl->rcven[channel][rank][byte] / 64);
 	}
-	const union ddr_data_control_1_reg ddr_data_control_1 = {
-		.raw = ctrl->dq_control_1[channel][0],
-	};
-	const bool lpddr_long_odt = ddr_data_control_1.lpddr_long_odt_en;
-	const uint8_t rcven_turnoff = max_rcven + 18 + 2 * rcven_drift + lpddr_long_odt;
-	const union ddr_data_control_0_reg ddr_data_control_0 = {
-		.raw = ctrl->dq_control_0[channel],
-	};
+	const uint8_t rcven_drift = ctrl->lpddr ? DIV_ROUND_UP(tDQSCK_DRIFT, ctrl->qclkps) : 1;
+	const uint8_t tmp = (5 - 6) + 1 + 7 + 3 + 3 + 2;
+	uint8_t rcven_turnoff = max_rcven + tmp + 2 * rcven_drift;
 	for (uint8_t byte = 0; byte < ctrl->lanes; byte++) {
-		union ddr_data_control_2_reg ddr_data_control_2 = {
-			.raw = ctrl->dq_control_2[channel][byte],
-		};
-		if (ddr_data_control_0.odt_samp_extend_en) {
-			if (ddr_data_control_2.rx_clk_stg_num < rcven_turnoff)
-				ddr_data_control_2.rx_clk_stg_num = rcven_turnoff;
-		} else {
-			const int8_t o_on = ddr_data_control_1.odt_delay;
-			const int8_t o_off = ddr_data_control_1.odt_duration;
-			ddr_data_control_2.rx_clk_stg_num = MAX(17, o_on + o_off + 14);
+		if (ch->dq_ctrl_1[byte].lpddr_long_odt_en) {
+			/* Stagger byte turn-off */
+			rcven_turnoff++;
 		}
-		ctrl->dq_control_2[channel][byte] = ddr_data_control_2.raw;
-		mchbar_write32(DQ_CONTROL_2(channel, byte), ddr_data_control_2.raw);
+		if (ch->dq_ctrl_0.odt_samp_extend_en) {
+			if (ch->dq_ctrl_2[byte].rx_clk_stg_num < rcven_turnoff)
+				ch->dq_ctrl_2[byte].rx_clk_stg_num = rcven_turnoff;
+		} else {
+			const int8_t o_on = ch->dq_ctrl_1[byte].odt_delay;
+			const int8_t o_off = ch->dq_ctrl_1[byte].odt_duration;
+			ch->dq_ctrl_2[byte].rx_clk_stg_num = MAX(17, o_on + o_off + 14);
+		}
+		ddrio_write(ctrl, DDRIO_CTRL_2, channel, byte, ch->dq_ctrl_2[byte].raw);
 	}
 }
 
@@ -167,13 +152,10 @@ static void program_burst_end_odt_delay(struct sysinfo *ctrl)
 		if (!does_ch_exist(ctrl, channel))
 			continue;
 
+		struct channel_data *ch = &ctrl->ch[channel];
 		for (uint8_t byte = 0; byte < ctrl->lanes; byte++) {
-			union ddr_data_control_1_reg ddr_data_control_1 = {
-				.raw = ctrl->dq_control_1[channel][byte],
-			};
-			ddr_data_control_1.burst_end_odt_delay = beod;
-			ctrl->dq_control_1[channel][byte] = ddr_data_control_1.raw;
-			mchbar_write32(DQ_CONTROL_1(channel, byte), ddr_data_control_1.raw);
+			ch->dq_ctrl_1[byte].burst_end_odt_delay = beod;
+			ddrio_write(ctrl, DDRIO_CTRL_1, channel, byte, ch->dq_ctrl_1[byte].raw);
 		}
 	}
 }
@@ -218,7 +200,7 @@ static inline uint32_t max(const uint32_t a, const uint32_t b)
 	return MAX(a, b);
 }
 
-enum raminit_status activate_mc(struct sysinfo *ctrl)
+enum nri_status activate_mc(struct sysinfo *ctrl)
 {
 	const bool enable_scrambling = true;
 	const bool enable_cmd_tristate = true;
@@ -240,6 +222,9 @@ enum raminit_status activate_mc(struct sysinfo *ctrl)
 			const union ddr_scramble_reg ddr_scramble = {
 				.scram_key = get_random_number(channel),
 				.scram_en  = 1,
+				.clk_gate_ab = ctrl->bdw ? 3 : 0,
+				.clk_gate_c  = ctrl->bdw ? 3 : 0,
+				.en_dbi_ab   = ctrl->bdw,
 			};
 			mchbar_write32(DDR_SCRAMBLE_ch(channel), ddr_scramble.raw);
 		}
@@ -260,16 +245,15 @@ enum raminit_status activate_mc(struct sysinfo *ctrl)
 			tc_bank_rank_a.cmd_3st_dis = 0;
 			mchbar_write32(TC_BANK_RANK_A_ch(channel), tc_bank_rank_a.raw);
 		}
-		/* Set MC to normal mode and clean the ODT and CKE */
-		mchbar_write32(REUT_ch_SEQ_CFG(channel), REUT_MODE_NOP << 12);
+		reut_set_normal_mode(channel);
 		/* Set again the rank occupancy */
 		mchbar_write8(MC_INIT_STATE_ch(channel), ctrl->rankmap[channel]);
 		if (ctrl->is_ecc) {
-			/* Enable ECC I/O and logic */
 			union mad_dimm_reg mad_dimm = {
 				.raw = mchbar_read32(MAD_DIMM(channel)),
 			};
-			mad_dimm.ecc_mode = 3;
+			mad_dimm.ecc_io_on = 1;
+			mad_dimm.ecc_logic_on = 1;
 			mchbar_write32(MAD_DIMM(channel), mad_dimm.raw);
 		}
 	}
@@ -279,9 +263,10 @@ enum raminit_status activate_mc(struct sysinfo *ctrl)
 
 	update_sdll_length(ctrl);
 
-	program_burst_end_odt_delay(ctrl);
+	if (!ctrl->bdw)
+		program_burst_end_odt_delay(ctrl);
 
-	if (is_hsw_ult()) {
+	if (is_hsw_ult() || ctrl->bdw) {
 		for (uint8_t channel = 0; channel < NUM_CHANNELS; channel++) {
 			if (!does_ch_exist(ctrl, channel))
 				continue;
@@ -330,10 +315,10 @@ enum raminit_status activate_mc(struct sysinfo *ctrl)
 		mchbar_write32(PM_THRT_CKE_MIN_ch(channel), 0x30);
 	}
 	mchbar_write32(PCU_DDR_PTM_CTL, 0x40);
-	return RAMINIT_STATUS_SUCCESS;
+	return NRI_STATUS_SUCCESS;
 }
 
-enum raminit_status normal_state(struct sysinfo *ctrl)
+enum nri_status normal_state(struct sysinfo *ctrl)
 {
 	/* Enable periodic COMP */
 	mchbar_write32(M_COMP, (union pcu_comp_reg) {
@@ -343,11 +328,10 @@ enum raminit_status normal_state(struct sysinfo *ctrl)
 		if (!does_ch_exist(ctrl, channel))
 			continue;
 
-		/* Set MC to normal mode and clean the ODT and CKE */
-		mchbar_write32(REUT_ch_SEQ_CFG(channel), REUT_MODE_NOP << 12);
+		reut_set_normal_mode(channel);
 	}
 	power_down_config(ctrl);
-	return RAMINIT_STATUS_SUCCESS;
+	return NRI_STATUS_SUCCESS;
 }
 
 static void mc_lockdown(void)
@@ -370,7 +354,7 @@ static void mc_lockdown(void)
 	pci_or_config32(HOST_BRIDGE, TOLUD,       1 <<  0);
 }
 
-enum raminit_status raminit_done(struct sysinfo *ctrl)
+enum nri_status raminit_done(struct sysinfo *ctrl)
 {
 	union mc_init_state_g_reg mc_init_state_g = {
 		.raw = mchbar_read32(MC_INIT_STATE_G),
@@ -399,7 +383,7 @@ enum raminit_status raminit_done(struct sysinfo *ctrl)
 	printk(BIOS_DEBUG, "DONE!\n");
 
 	/* Provide some data for the graphics driver. Yes, it's hardcoded. */
-	mchbar_write32(SSKPD + 0, 0x05a2404f);
+	mchbar_write32(SSKPD + 0, ctrl->bdw ? 0x0825a32f : 0x05a2404f);
 	mchbar_write32(SSKPD + 4, 0x140000a0);
-	return RAMINIT_STATUS_SUCCESS;
+	return NRI_STATUS_SUCCESS;
 }

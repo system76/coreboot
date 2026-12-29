@@ -39,6 +39,51 @@ static struct clock_freq_config qspi_core_cfg[] = {
 	},
 };
 
+static struct clock_freq_config qupv3_wrap_cfg[] = {
+	{  /* Perf 0: 19.2 MHz */
+		.hz = SRC_XO_HZ,
+		.src = SRC_XO_19_2MHZ,
+		.div = QCOM_CLOCK_DIV(1),
+	},
+	{  /* Perf 1: 32 MHz */
+		.hz = 32 * MHz,
+		.src = SRC_GPLL0_EVEN_300MHZ,
+		.div = QCOM_CLOCK_DIV(1),
+		.m = 8,
+		.n = 75,
+		.d_2 = 75,
+	},
+	{  /* Perf 2: 48 MHz */
+		.hz = 48 * MHz,
+		.src = SRC_GPLL0_EVEN_300MHZ,
+		.div = QCOM_CLOCK_DIV(1),
+		.m = 4,
+		.n = 25,
+		.d_2 = 25,
+	},
+	{  /* Perf 3: 64 MHz */
+		.hz = 64 * MHz,
+		.src = SRC_GPLL0_EVEN_300MHZ,
+		.div = QCOM_CLOCK_DIV(1),
+		.m = 16,
+		.n = 75,
+		.d_2 = 75,
+	},
+	{  /* Perf 4: 96 MHz */
+		.hz = 96 * MHz,
+		.src = SRC_GPLL0_EVEN_300MHZ,
+		.div = QCOM_CLOCK_DIV(1),
+		.m = 8,
+		.n = 25,
+		.d_2 = 25,
+	},
+	{  /* Perf 5: 100 MHz */
+		.hz = 100 * MHz,
+		.src = SRC_GPLL0_MAIN_600MHZ,
+		.div = QCOM_CLOCK_DIV(6),
+	},
+};
+
 static u32 *disp_gdsc[MAX_DISP_GDSC] = {
 	[DISP_CC_CORE_GDSC] = &disp_cc->mdss_core_gdscr,
 };
@@ -72,45 +117,68 @@ static inline int get_qup_se_index(int qup)
 	return qup % QUP_WRAP1_S0;
 }
 
-/* Helper function to get pointer to QUP SE clock structure */
-static void *get_qup_se_clk(int qup, int s)
+static struct calypso_qupv3_wrap *get_wrap(int qup)
 {
-	struct calypso_qupv3_wrap *wrap = NULL;
-	void *se_clk_array[8];
-
-	/* Determine which wrap based on qup value */
+	if (qup < QUP_WRAP0_S0)
+		return NULL;
 	if (qup <= QUP_WRAP0_S7)
-		wrap = qup_wrap0_clk;
-	else if (qup <= QUP_WRAP1_S7)
-		wrap = qup_wrap1_clk;
-	else if (qup <= QUP_WRAP2_S7)
-		wrap = qup_wrap2_clk;
-	else if (qup <= QUP_WRAP3_S1)
-		wrap = qup_oob_clk;
+		return qup_wrap0_clk;
+	if (qup <= QUP_WRAP1_S7)
+		return qup_wrap1_clk;
+	if (qup <= QUP_WRAP2_S7)
+		return qup_wrap2_clk;
 
+	return NULL;
+}
+
+static u32 *get_qup_cbcr(int qup)
+{
+	struct calypso_qupv3_wrap *wrap;
+
+	if (qup == QUP_WRAP3_S0)
+		return &qup_oob_clk->qupv3_s0.cbcr;
+	if (qup == QUP_WRAP3_S1)
+		return &qup_oob_clk->qupv3_s1.cbcr;
+
+	wrap = get_wrap(qup);
 	if (!wrap) {
 		printk(BIOS_ERR, "%s: invalid QUP index %d\n", __func__, qup);
 		return NULL;
 	}
 
-	/* Build array of pointers to SE clock structures */
-	se_clk_array[0] = &wrap->qupv3_s0;
-	se_clk_array[1] = &wrap->qupv3_s1;
-	se_clk_array[2] = &wrap->qupv3_s2;
-	se_clk_array[3] = &wrap->qupv3_s3;
-	se_clk_array[4] = &wrap->qupv3_s4;
-	se_clk_array[5] = &wrap->qupv3_s5;
-	se_clk_array[6] = &wrap->qupv3_s6;
-	se_clk_array[7] = &wrap->qupv3_s7;
-	return se_clk_array[s];
+	switch (get_qup_se_index(qup)) {
+	case 0:
+		return &wrap->qupv3_s0.cbcr;
+	case 1:
+		return &wrap->qupv3_s1.cbcr;
+	case 2:
+		return &wrap->qupv3_s2.cbcr;
+	case 3:
+		return &wrap->qupv3_s3.cbcr;
+	case 4:
+		return &wrap->qupv3_s4.cbcr;
+	case 5:
+		return &wrap->qupv3_s5.cbcr;
+	case 6:
+		return &wrap->qupv3_s6.cbcr;
+	case 7:
+		return &wrap->qupv3_s7.cbcr;
+	default:
+		return NULL;
+	}
 }
 
 void clock_enable_qup(int qup)
 {
-	int s = get_qup_se_index(qup), clk_en_off;
+	u32 *cbcr = get_qup_cbcr(qup);
 	void *clk_br_en_ptr = NULL;
-	void *se_clk;
-	u32 *cbcr;
+	int clk_en_off = 0;
+	int s;
+
+	if (!cbcr)
+		return;
+
+	s = get_qup_se_index(qup);
 
 	if (qup <= QUP_WRAP0_S7) {
 		clk_en_off = QUPV3_WRAP0_CLK_ENA_S(s);
@@ -118,38 +186,63 @@ void clock_enable_qup(int qup)
 	} else if (qup <= QUP_WRAP1_S7) {
 		clk_en_off = QUPV3_WRAP1_CLK_ENA_S(s);
 		clk_br_en_ptr = &gcc->apcs_clk_br_en3;
+	} else if (qup <= QUP_WRAP2_S1) {
+		clk_en_off = (qup == QUP_WRAP2_S0) ?
+			QUPV3_WRAP2_SE0_CLK_ENA :
+			QUPV3_WRAP2_SE1_CLK_ENA;
+		clk_br_en_ptr = &gcc->apcs_clk_br_en3;
 	} else if (qup <= QUP_WRAP2_S7) {
-		if (qup <= QUP_WRAP2_S1) {
-			clk_en_off = (qup == QUP_WRAP2_S0) ?
-				QUPV3_WRAP2_SE0_CLK_ENA :
-				QUPV3_WRAP2_SE1_CLK_ENA;
-			clk_br_en_ptr = &gcc->apcs_clk_br_en3;
-		} else {
-			clk_en_off = QUPV3_WRAP2_CLK_ENA_S(s);
-			clk_br_en_ptr = &gcc->apcs_clk_br_en4;
-		}
+		clk_en_off = QUPV3_WRAP2_CLK_ENA_S(s);
+		clk_br_en_ptr = &gcc->apcs_clk_br_en4;
 	} else if (qup <= QUP_WRAP3_S1) {
 		clk_en_off = QUPV3_OOB_CLK_ENA_S(s);
 		clk_br_en_ptr = &gcc->apcs_clk_br_en3;
 	}
 
-	se_clk = get_qup_se_clk(qup, s);
-	if (!se_clk)
-		return;
-
-	if (s == 2 || s == 3)
-		cbcr = &((struct qupv3_clock_v2 *)se_clk)->cbcr;
-	else
-		cbcr = &((struct qupv3_clock *)se_clk)->cbcr;
-
-	/* Only call if a valid pointer was assigned */
 	if (clk_br_en_ptr)
 		clock_enable_vote(cbcr, clk_br_en_ptr, clk_en_off);
 }
 
+struct clock_rcg_dfsr *clock_get_qup_dfsr(int qup)
+{
+	struct calypso_qupv3_wrap *wrap;
+
+	if (qup == QUP_WRAP3_S0)
+		return &qup_oob_clk->qupv3_s0_qspi.dfsr_clk;
+	if (qup == QUP_WRAP3_S1)
+		return &qup_oob_clk->qupv3_s1_qspi.dfsr_clk;
+
+	wrap = get_wrap(qup);
+	if (!wrap) {
+		printk(BIOS_ERR, "%s: invalid QUP index %d\n", __func__, qup);
+		return NULL;
+	}
+
+	switch (get_qup_se_index(qup)) {
+	case 0:
+		return &wrap->qupv3_s0.dfsr_clk;
+	case 1:
+		return &wrap->qupv3_s1.dfsr_clk;
+	case 2:
+		return &wrap->qupv3_s2_qspi.dfsr_clk;
+	case 3:
+		return &wrap->qupv3_s3_qspi.dfsr_clk;
+	case 4:
+		return &wrap->qupv3_s4.dfsr_clk;
+	case 5:
+		return &wrap->qupv3_s5.dfsr_clk;
+	case 6:
+		return &wrap->qupv3_s6_qspi.dfsr_clk;
+	case 7:
+		return &wrap->qupv3_s7.dfsr_clk;
+	default:
+		return NULL;
+	}
+}
+
 void clock_configure_dfsr(int qup)
 {
-	/* placeholder */
+	clock_configure_dfsr_table(qup, qupv3_wrap_cfg, ARRAY_SIZE(qupv3_wrap_cfg));
 }
 
 enum cb_err pll_init_and_set(struct calypso_ncc0_clock *ncc0, u32 l_val)
@@ -494,6 +587,9 @@ static u32 *usb_gdsc[MAX_USB_GDSC] = {
 	[USB30_MP_GDSC]      = &gcc->gcc_usb30_mp_gdscr,
 	[USB3_SS0_PHY_GDSC]  = &gcc->gcc_usb3_mp_ss0_phy_gdscr,
 	[USB3_SS1_PHY_GDSC]  = &gcc->gcc_usb3_mp_ss1_phy_gdscr,
+	[USB30_PRIM_GDSC]    = &gcc->gcc_usb30_prim_gdscr,
+	[USB30_SEC_GDSC]     = &gcc->gcc_usb30_sec_gdscr,
+	[USB30_TERT_GDSC]    = &gcc->gcc_usb30_tert_gdscr,
 };
 
 static u32 *usb_mp_cbcr[USB_CLK_COUNT] = {
@@ -507,6 +603,48 @@ static u32 *usb_mp_cbcr[USB_CLK_COUNT] = {
 	[CFG_NOC_USB3_MP_AXI_CBCR]        = &gcc->gcc_cfg_noc_usb3_mp_axi_cbcr,
 	[AGGRE_USB3_MP_AXI_CBCR]          = &gcc->gcc_aggre_usb3_mp_axi_cbcr,
 	[CFG_NOC_USB_ANOC_SOUTH_AHB_CBCR] = &gcc->gcc_cfg_noc_usb_anoc_south_ahb_cbcr,
+};
+
+static u32 *usb_prim_cbcr[USB_PRIM_CLK_COUNT] = {
+	[USB_PRIM_CFG_NOC_USB_ANOC_AHB_CBCR]       = &gcc->gcc_cfg_noc_usb_anoc_ahb_cbcr,
+	[USB_PRIM_CFG_NOC_USB_ANOC_SOUTH_AHB_CBCR] = &gcc->gcc_cfg_noc_usb_anoc_south_ahb_cbcr,
+	[USB_PRIM_AGGRE_USB3_PRIM_AXI_CBCR]        = &gcc->gcc_aggre_usb3_prim_axi_cbcr,
+	[USB_PRIM_USB30_PRIM_MASTER_CBCR]          = &gcc->gcc_usb30_prim_master_cbcr,
+	[USB_PRIM_USB30_PRIM_SLEEP_CBCR]           = &gcc->gcc_usb30_prim_sleep_cbcr,
+	[USB_PRIM_USB30_PRIM_MOCK_UTMI_CBCR]       = &gcc->gcc_usb30_prim_mock_utmi_cbcr,
+	[USB_PRIM_USB3_PRIM_PHY_AUX_CBCR]          = &gcc->gcc_usb3_prim_phy_aux_cbcr,
+	[USB_PRIM_USB3_PRIM_PHY_COM_AUX_CBCR]      = &gcc->gcc_usb3_prim_phy_com_aux_cbcr,
+	[USB_PRIM_USB3_PRIM_PHY_PIPE_CBCR]         = &gcc->gcc_usb3_prim_phy_pipe_cbcr,
+	[USB_PRIM_CFG_NOC_USB3_PRIM_AXI_CBCR]      = &gcc->gcc_cfg_noc_usb3_prim_axi_cbcr,
+};
+
+static u32 *usb_sec_cbcr[USB_SEC_CLK_COUNT] = {
+	[USB_SEC_CFG_NOC_USB3_SEC_AXI_CBCR] = &gcc->gcc_cfg_noc_usb3_sec_axi_cbcr,
+	[USB_SEC_AGGRE_USB3_SEC_AXI_CBCR]   = &gcc->gcc_aggre_usb3_sec_axi_cbcr,
+	[USB_SEC_USB30_SEC_MASTER_CBCR]     = &gcc->gcc_usb30_sec_master_cbcr,
+	[USB_SEC_USB30_SEC_SLEEP_CBCR]      = &gcc->gcc_usb30_sec_sleep_cbcr,
+	[USB_SEC_USB30_SEC_MOCK_UTMI_CBCR]  = &gcc->gcc_usb30_sec_mock_utmi_cbcr,
+	[USB_SEC_USB3_SEC_PHY_AUX_CBCR]     = &gcc->gcc_usb3_sec_phy_aux_cbcr,
+	[USB_SEC_USB3_SEC_PHY_COM_AUX_CBCR] = &gcc->gcc_usb3_sec_phy_com_aux_cbcr,
+	[USB_SEC_USB3_SEC_PHY_PIPE_CBCR]    = &gcc->gcc_usb3_sec_phy_pipe_cbcr,
+};
+
+/*
+ * The ANOC AHB clocks are shared with the primary port; they are re-voted
+ * here so that the tertiary port does not depend on the primary port being
+ * brought up first.
+ */
+static u32 *usb_tert_cbcr[USB_TERT_CLK_COUNT] = {
+	[USB_TERT_CFG_NOC_USB3_TERT_AXI_CBCR]      = &gcc->gcc_cfg_noc_usb3_tert_axi_cbcr,
+	[USB_TERT_AGGRE_USB3_TERT_AXI_CBCR]        = &gcc->gcc_aggre_usb3_tert_axi_cbcr,
+	[USB_TERT_USB30_TERT_MASTER_CBCR]          = &gcc->gcc_usb30_tert_master_cbcr,
+	[USB_TERT_USB30_TERT_SLEEP_CBCR]           = &gcc->gcc_usb30_tert_sleep_cbcr,
+	[USB_TERT_USB30_TERT_MOCK_UTMI_CBCR]       = &gcc->gcc_usb30_tert_mock_utmi_cbcr,
+	[USB_TERT_USB3_TERT_PHY_AUX_CBCR]          = &gcc->gcc_usb3_tert_phy_aux_cbcr,
+	[USB_TERT_USB3_TERT_PHY_COM_AUX_CBCR]      = &gcc->gcc_usb3_tert_phy_com_aux_cbcr,
+	[USB_TERT_USB3_TERT_PHY_PIPE_CBCR]         = &gcc->gcc_usb3_tert_phy_pipe_cbcr,
+	[USB_TERT_CFG_NOC_USB_ANOC_AHB_CBCR]       = &gcc->gcc_cfg_noc_usb_anoc_ahb_cbcr,
+	[USB_TERT_CFG_NOC_USB_ANOC_SOUTH_AHB_CBCR] = &gcc->gcc_cfg_noc_usb_anoc_south_ahb_cbcr,
 };
 
 enum cb_err clock_enable_usb_gdsc(enum clk_usb_gdsc gdsc_type)
@@ -533,11 +671,49 @@ void usb_mp_clock_reset(enum clk_usb_mp clk_type, bool assert)
 	clock_reset(usb_mp_cbcr[clk_type], assert);
 }
 
+enum cb_err usb_prim_clock_enable(enum clk_usb_prim clk_type)
+{
+	if (clk_type >= USB_PRIM_CLK_COUNT) {
+		printk(BIOS_ERR, "USB PRIM clock enable failed: "
+			"clock type %d out of range\n", clk_type);
+		return CB_ERR;
+	}
+
+	return clock_enable(usb_prim_cbcr[clk_type]);
+}
+
+enum cb_err usb_sec_clock_enable(enum clk_usb_sec clk_type)
+{
+	if (clk_type >= USB_SEC_CLK_COUNT) {
+		printk(BIOS_ERR, "USB SEC clock enable failed: "
+			"clock type %d out of range\n", clk_type);
+		return CB_ERR;
+	}
+
+	return clock_enable(usb_sec_cbcr[clk_type]);
+}
+
+enum cb_err usb_tert_clock_enable(enum clk_usb_tert clk_type)
+{
+	if (clk_type >= USB_TERT_CLK_COUNT) {
+		printk(BIOS_ERR, "USB TERT clock enable failed: "
+			"clock type %d out of range\n", clk_type);
+		return CB_ERR;
+	}
+
+	return clock_enable(usb_tert_cbcr[clk_type]);
+}
+
 void clock_configure_usb(void)
 {
 	clock_configure(&gcc->usb30_mp_master_rcg,
 		usb_core_cfg, CLK_200MHZ, ARRAY_SIZE(usb_core_cfg));
-
+	clock_configure(&gcc->usb30_prim_master_rcg,
+		usb_core_cfg, CLK_200MHZ, ARRAY_SIZE(usb_core_cfg));
+	clock_configure(&gcc->usb30_sec_master_rcg,
+		usb_core_cfg, CLK_200MHZ, ARRAY_SIZE(usb_core_cfg));
+	clock_configure(&gcc->usb30_tert_master_rcg,
+		usb_core_cfg, CLK_200MHZ, ARRAY_SIZE(usb_core_cfg));
 }
 
 enum cb_err usb_clock_configure_mux(enum clk_pipe_usb clk_type, u32 src_type)
@@ -548,6 +724,15 @@ enum cb_err usb_clock_configure_mux(enum clk_pipe_usb clk_type, u32 src_type)
 		break;
 	case USB3_PHY_PIPE_1:
 		write32(&gcc->gcc_usb3_mp_phy_pipe_1_muxr, src_type);
+		break;
+	case USB3_PRIM_PHY_PIPE:
+		write32(&gcc->gcc_usb3_prim_phy_pipe_muxr, src_type);
+		break;
+	case USB3_SEC_PHY_PIPE:
+		write32(&gcc->gcc_usb3_sec_phy_pipe_muxr, src_type);
+		break;
+	case USB3_TERT_PHY_PIPE:
+		write32(&gcc->gcc_usb3_tert_phy_pipe_muxr, src_type);
 		break;
 	default:
 		return CB_ERR;

@@ -74,6 +74,15 @@ static void cb_parse_serial(void *ptr, struct sysinfo_t *info)
 	info->cb_serial = virt_to_phys(ptr);
 }
 
+static void cb_parse_console(void *ptr, struct sysinfo_t *info)
+{
+	const struct cb_console *console = ptr;
+
+	if (console->type == CB_TAG_CONSOLE_SERIAL_IO ||
+	    console->type == CB_TAG_CONSOLE_SERIAL_MMIO)
+		info->has_serial_console = true;
+}
+
 static void cb_parse_vbnv(unsigned char *ptr, struct sysinfo_t *info)
 {
 	struct lb_range *vbnv = (struct lb_range *)ptr;
@@ -121,7 +130,11 @@ static void cb_parse_board_config(unsigned char *ptr, struct sysinfo_t *info)
 	info->board_id = config->board_id;
 	info->ram_code = config->ram_code;
 	info->sku_id = config->sku_id;
-	info->soc_id = config->soc_id;
+	if (config->size >= offsetof(struct cb_board_config, fw_config_override_mask) +
+			    sizeof(config->fw_config_override_mask))
+		info->fw_config_override_mask = config->fw_config_override_mask;
+	else
+		info->fw_config_override_mask = 0;
 }
 
 #if CONFIG(LP_NVRAM)
@@ -351,8 +364,8 @@ int cb_parse_header(void *addr, int len, struct sysinfo_t *info)
 	info->board_id = UNDEFINED_STRAPPING_ID;
 	info->ram_code = UNDEFINED_STRAPPING_ID;
 	info->sku_id = UNDEFINED_STRAPPING_ID;
-	info->soc_id = UNDEFINED_STRAPPING_ID;
 	info->fw_config = UNDEFINED_FW_CONFIG;
+	info->fw_config_override_mask = 0;
 
 	/* Now, walk the tables. */
 	ptr += header->header_bytes;
@@ -371,6 +384,9 @@ int cb_parse_header(void *addr, int len, struct sysinfo_t *info)
 			break;
 		case CB_TAG_SERIAL:
 			cb_parse_serial(ptr, info);
+			break;
+		case CB_TAG_CONSOLE:
+			cb_parse_console(ptr, info);
 			break;
 		case CB_TAG_VERSION:
 			cb_parse_string(ptr, &info->cb_version);

@@ -3,7 +3,10 @@
 #ifndef OPENSIL_TURIN_POC_MPIO_CHIP_H
 #define OPENSIL_TURIN_POC_MPIO_CHIP_H
 
+#include <stdbool.h>
 #include <stdint.h>
+
+#define UBM_SWITCH_COUNT 2
 
 /*
  * TURIN MPIO mapping
@@ -23,6 +26,10 @@ enum mpio_type {
 	IFTYPE_UNUSED,
 	IFTYPE_PCIE,
 	IFTYPE_SATA,
+	IFTYPE_UBM_HFC,
+	IFTYPE_OCP3,
+	/* Enumerate this root port; its topology comes from UBM/OCP discovery. */
+	IFTYPE_DISCOVERED,
 };
 
 /* Sync with PCIE_HOTPLUG_TYPE */
@@ -61,11 +68,36 @@ struct drivers_amd_opensil_mpio_config {
 	uint8_t gpio_group;
 	enum mpio_hotplug hotplug;
 	enum pcie_link_speed speed;
+	/* Initial target speed, independent of the capability cap; 0 keeps automatic policy. */
+	enum pcie_link_speed target_speed;
 	enum pcie_aspm aspm;
+	/*
+	 * Physical slot number advertised in PCIe Slot Capabilities, which is what
+	 * an OS reports as the slot a card sits in. Leave at 0 to fall back to a
+	 * running counter above the largest explicit slot number. Explicit numbers
+	 * must be unique. Set this for ports whose number should match the board
+	 * silkscreen; automatic numbers can change when the topology changes.
+	 */
+	uint8_t slot_num;
 	uint8_t aspm_l1_1 : 1;
 	uint8_t aspm_l1_2 : 1;
 	uint8_t clock_pm : 1;
 	uint8_t bmc : 1;
+	/* UBM host connectors through up to two PCA9545 switches; not PCI endpoints. */
+	uint8_t ubm_switch_address[UBM_SWITCH_COUNT];
+	uint8_t ubm_switch_select[UBM_SWITCH_COUNT];
+	/* Standard x4 HFCs may not implement NPEM. Default retains x16 policy. */
+	bool ubm_disable_npem;
+	/* OCP 3.0 single-host/single-socket connector policy. */
+	uint8_t ocp_expander_address;
+	uint8_t ocp_expander_type;
+	uint8_t ocp_present_start;
+	uint8_t ocp_bif_primary;
+	uint8_t ocp_bif_secondary;
+	uint8_t ocp_form_factor;
+	uint8_t ocp_default_valid;
+	uint8_t ocp_default_primary;
+	uint8_t ocp_default_secondary;
 };
 
 #endif /* OPENSIL_TURIN_POC_MPIO_CHIP_H */

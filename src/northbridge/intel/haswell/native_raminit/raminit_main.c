@@ -15,37 +15,36 @@
 
 #include "raminit_native.h"
 
-static enum raminit_status pre_training(struct sysinfo *ctrl)
+static enum nri_status pre_training(struct sysinfo *ctrl)
 {
 	/* Skip on S3 resume */
 	if (ctrl->bootmode == BOOTMODE_S3)
-		return RAMINIT_STATUS_SUCCESS;
+		return NRI_STATUS_SUCCESS;
 
 	for (uint8_t channel = 0; channel < NUM_CHANNELS; channel++) {
-		for (uint8_t slot = 0; slot < NUM_SLOTS; slot++) {
-			if (!rank_in_ch(ctrl, slot + slot, channel))
+		for (uint8_t rank = 0; rank < NUM_SLOTRANKS; rank++) {
+			if (!rank_in_ch(ctrl, rank, channel))
 				continue;
 
-			printk(RAM_DEBUG, "C%uS%u:\n", channel, slot);
-			printk(RAM_DEBUG, "\tMR0: 0x%04x\n", ctrl->mr0[channel][slot]);
-			printk(RAM_DEBUG, "\tMR1: 0x%04x\n", ctrl->mr1[channel][slot]);
-			printk(RAM_DEBUG, "\tMR2: 0x%04x\n", ctrl->mr2[channel][slot]);
-			printk(RAM_DEBUG, "\tMR3: 0x%04x\n", ctrl->mr3[channel][slot]);
+			printk(RAM_DEBUG, "C%uR%u:\n", channel, rank);
+			printk(RAM_DEBUG, "\tMR0: 0x%04x\n", ctrl->mr0[channel][rank]);
+			printk(RAM_DEBUG, "\tMR1: 0x%04x\n", ctrl->mr1[channel][rank]);
+			printk(RAM_DEBUG, "\tMR2: 0x%04x\n", ctrl->mr2[channel][rank]);
+			printk(RAM_DEBUG, "\tMR3: 0x%04x\n", ctrl->mr3[channel][rank]);
 			printk(RAM_DEBUG, "\n");
 		}
 		if (ctrl->is_ecc) {
 			union mad_dimm_reg mad_dimm = {
 				.raw = mchbar_read32(MAD_DIMM(channel)),
 			};
-			/* Enable ECC I/O */
-			mad_dimm.ecc_mode = 1;
+			mad_dimm.ecc_io_on = 1;
 			mchbar_write32(MAD_DIMM(channel), mad_dimm.raw);
 			/* Wait 4 usec after enabling the ECC I/O, needed by HW */
 			udelay(4);
 		}
 	}
 	setup_wdb(ctrl);
-	return RAMINIT_STATUS_SUCCESS;
+	return NRI_STATUS_SUCCESS;
 }
 
 
@@ -95,11 +94,11 @@ static void update_command_rate(struct sysinfo *const ctrl, const uint8_t channe
 	mchbar_write32(SC_ROUNDT_LAT_ch(channel), ctrl->rt_latency[channel].raw);
 }
 
-static enum raminit_status post_training(struct sysinfo *const ctrl)
+static enum nri_status post_training(struct sysinfo *const ctrl)
 {
 	/* Command rate is always 1N for LPDDR3 */
 	if (ctrl->lpddr) {
-		return RAMINIT_STATUS_SUCCESS;
+		return NRI_STATUS_SUCCESS;
 	}
 	for (uint8_t channel = 0; channel < NUM_CHANNELS; channel++) {
 		if (!does_ch_exist(ctrl, channel))
@@ -107,11 +106,11 @@ static enum raminit_status post_training(struct sysinfo *const ctrl)
 
 		update_command_rate(ctrl, channel);
 	}
-	return RAMINIT_STATUS_SUCCESS;
+	return NRI_STATUS_SUCCESS;
 }
 
 struct task_entry {
-	enum raminit_status (*task)(struct sysinfo *);
+	enum nri_status (*task)(struct sysinfo *);
 	bool is_enabled;
 	const char *name;
 };
@@ -133,9 +132,12 @@ static const struct task_entry cold_boot[] = {
 	{ train_read_voltage_centering,                           true, "RDVC1D",     },
 	{ optimise_comp,                                          true, "OPTCOMP",    },
 	{ post_training,                                          true, "POSTTRAIN",  },
+	{ train_late_command,                                     true, "LCT",        },
 	{ activate_mc,                                            true, "ACTIVATE",   },
 	{ save_training_values,                                   true, "SAVE_TRAIN", },
 	{ save_non_training,                                      true, "SAVE_NONT",  },
+	{ alias_check,                                            true, "ALIASCHK",   },
+	{ ecc_scrub,                                              true, "ECCSCRUB",   },
 	{ raminit_done,                                           true, "RAMINITEND", },
 };
 
@@ -157,8 +159,9 @@ static_assert(ARRAY_SIZE(cold_boot) >= ARRAY_SIZE(fast_boot),
 		"Code assumes cold boot task list is the longest one");
 
 /* Return a generic stepping value to make stepping checks simpler */
-static enum generic_stepping get_stepping(const uint32_t cpuid)
+static enum generic_stepping get_stepping(void)
 {
+	const uint32_t cpuid = cpu_get_cpuid();
 	switch (cpuid) {
 	case CPUID_HASWELL_A0:
 		die("Haswell stepping A0 is not supported\n");
@@ -169,9 +172,15 @@ static enum generic_stepping get_stepping(const uint32_t cpuid)
 	case CPUID_HASWELL_C0:
 	case CPUID_HASWELL_ULT_C0:
 	case CPUID_CRYSTALWELL_C0:
+	case CPUID_BROADWELL_ULT_C0:
 		return STEPPING_C0;
+	case CPUID_BROADWELL_ULT_D0:
+		return STEPPING_D0;
+	case CPUID_BROADWELL_ULT_E0:
+		return STEPPING_E0;
+	case CPUID_BROADWELL_G0:
+		return STEPPING_E0; /// TODO: Add actual stepping?
 	default:
-		/** TODO: Add Broadwell support someday **/
 		die("Unknown CPUID 0x%x\n", cpuid);
 	}
 }
@@ -183,8 +192,9 @@ static void initialize_ctrl(struct sysinfo *ctrl)
 
 	memset(ctrl, 0, sizeof(*ctrl));
 
-	ctrl->cpu = cpu_get_cpuid();
-	ctrl->stepping = get_stepping(ctrl->cpu);
+	ctrl->cpu_model = cpu_family_model();
+	ctrl->bdw = cpu_is_broadwell();
+	ctrl->stepping = get_stepping();
 	ctrl->vdd_mv = is_hsw_ult() ? 1350 : 1500; /** FIXME: Hardcoded, does it matter? **/
 	ctrl->dq_pins_interleaved = cfg->dq_pins_interleaved;
 	ctrl->restore_mrs = false;
@@ -194,15 +204,17 @@ static void initialize_ctrl(struct sysinfo *ctrl)
 /** TODO: Adjust unit scale dynamically? **/
 #define T_SCALE 1000 /* 1 = usecs, 1000 = msecs */
 
-static enum raminit_status try_raminit(
+static enum nri_status try_raminit(
 	struct sysinfo *ctrl,
 	const struct task_entry *const schedule,
 	const size_t length)
 {
-	enum raminit_status status = RAMINIT_STATUS_UNSPECIFIED_ERROR;
+	enum nri_status status = NRI_STATUS_UNSPECIFIED_ERROR;
 
 	long spent_time[ARRAY_SIZE(cold_boot)] = { 0 };
 	long total = 0;
+
+	ctrl->wait_time_us = 0;
 
 	size_t i;
 	for (i = 0; i < length; i++) {
@@ -228,20 +240,27 @@ static enum raminit_status try_raminit(
 	}
 
 	if (CONFIG(DEBUG_RAM_SETUP)) {
+		/*
+		 * We intentionally use BIOS_NOTICE here in order to see
+		 * how long each task takes to run, without the overhead
+		 * of printing all the debug info.
+		 */
 		const char unit_multiplier = T_SCALE == 1 ? 'u' : 'm';
-		printk(RAM_DEBUG, "+------------------+------------+\n");
-		printk(RAM_DEBUG, "| Task             |      %csecs |\n", unit_multiplier);
-		printk(RAM_DEBUG, "+------------------+------------+\n");
+		printk(BIOS_NOTICE, "+------------------+------------+\n");
+		printk(BIOS_NOTICE, "| Task             |      %csecs |\n", unit_multiplier);
+		printk(BIOS_NOTICE, "+------------------+------------+\n");
 		assert(i <= length);
 		for (size_t j = 0; j < i; j++) {
 			char buf[] = "                ";
 			strncpy(buf, schedule[j].name, strlen(schedule[j].name));
-			printk(RAM_DEBUG, "| %s | % 10ld |\n", buf, spent_time[j] / T_SCALE);
+			printk(BIOS_NOTICE, "| %s | % 10ld |\n", buf, spent_time[j] / T_SCALE);
 			total += spent_time[j];
 		}
-		printk(RAM_DEBUG, "+------------------+------------+\n");
-		printk(RAM_DEBUG, "| Total            | % 10ld |\n", total / T_SCALE);
-		printk(RAM_DEBUG, "+------------------+------------+\n");
+		const long wait_time = ctrl->wait_time_us;
+		printk(BIOS_NOTICE, "+------------------+------------+\n");
+		printk(BIOS_NOTICE, "| Total            | % 10ld |\n", total / T_SCALE);
+		printk(BIOS_NOTICE, "| Spent waiting    | % 10ld |\n", wait_time / T_SCALE);
+		printk(BIOS_NOTICE, "+------------------+------------+\n");
 	}
 
 	return status;
@@ -258,17 +277,17 @@ void raminit_main(const enum raminit_boot_mode bootmode)
 	mighty_ctrl.bootmode = bootmode;
 	initialize_ctrl(&mighty_ctrl);
 
-	enum raminit_status status = RAMINIT_STATUS_UNSPECIFIED_ERROR;
+	enum nri_status status = NRI_STATUS_UNSPECIFIED_ERROR;
 
 	if (bootmode != BOOTMODE_COLD) {
 		status = try_raminit(&mighty_ctrl, fast_boot, ARRAY_SIZE(fast_boot));
-		if (status == RAMINIT_STATUS_SUCCESS)
+		if (status == NRI_STATUS_SUCCESS)
 			return;
 	}
 
 	/** TODO: Try more than once **/
 	status = try_raminit(&mighty_ctrl, cold_boot, ARRAY_SIZE(cold_boot));
 
-	if (status != RAMINIT_STATUS_SUCCESS)
+	if (status != NRI_STATUS_SUCCESS)
 		die("Memory initialization was met with utmost failure and misery\n");
 }

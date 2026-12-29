@@ -34,10 +34,10 @@
 #define  PCIEXBAR_PCIEXBAREN	(1 << 0)
 
 /* MCHBAR */
-#define MCHBAR8(x)	(*(volatile u8 *)(uintptr_t)(MCH_BASE_ADDRESS + x))
-#define MCHBAR16(x)	(*(volatile u16 *)(uintptr_t)(MCH_BASE_ADDRESS + x))
-#define MCHBAR32(x)	(*(volatile u32 *)(uintptr_t)(MCH_BASE_ADDRESS + x))
-#define MCHBAR64(x)	(*(volatile u64 *)(uintptr_t)(MCH_BASE_ADDRESS + x))
+#define MCHBAR8(x)	(*(volatile u8 *)(uintptr_t)(MCH_BASE_ADDRESS + (x)))
+#define MCHBAR16(x)	(*(volatile u16 *)(uintptr_t)(MCH_BASE_ADDRESS + (x)))
+#define MCHBAR32(x)	(*(volatile u32 *)(uintptr_t)(MCH_BASE_ADDRESS + (x)))
+#define MCHBAR64(x)	(*(volatile u64 *)(uintptr_t)(MCH_BASE_ADDRESS + (x)))
 
 /* REGBAR */
 #define REGBAR_OFFSET(pid, x)	(REG_BASE_ADDRESS + ((pid) << 16) + (x))
@@ -133,5 +133,8 @@ uint32_t soc_systemagent_max_chan_capacity_mib(u8 capid0_a_ddrsz);
 
 /* To be called in the acpi_fill_ssdt op of the domain */
 void ssdt_set_above_4g_pci(const struct device *dev);
+
+/* Validate [BGSM, TOLUD) against cbmem_top() and emit the IGD DMAR RMRR entry. */
+unsigned long sa_write_dmar_igd_rmrr(unsigned long current, u8 igd_slot);
 
 #endif	/* SOC_INTEL_COMMON_BLOCK_SA_H */

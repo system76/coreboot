@@ -16,8 +16,10 @@
 
 /* Fingerprint-specific GPIOs. Only for fingerprint-enabled devices. */
 #if CONFIG(MAINBOARD_HAS_FINGERPRINT)
-#define GPIO_FP_RST_L		GPIO(25)
-#define GPIO_EN_FP_RAILS	GPIO(22)
+#define FP_RST_GPIO(x)		GPIO(x)
+#define GPIO_FP_RST_L		FP_RST_GPIO(CONFIG_MAINBOARD_GPIO_PIN_FOR_FP_RESET)
+#define FP_POWER_GPIO(x)	GPIO(x)
+#define GPIO_EN_FP_RAILS	FP_POWER_GPIO(CONFIG_MAINBOARD_GPIO_PIN_FOR_FP_POWER)
 #if CONFIG(MAINBOARD_HAS_FINGERPRINT_VIA_SPI)
 #define GPIO_FPMCU_BOOT0	GPIO(24)
 #define GPIO_FPMCU_INT		GPIO(23)
@@ -37,11 +39,19 @@
 
 /* Display specific GPIOs */
 #define GPIO_PANEL_POWER_ON	GPIO(70)
+#define PANEL_AUX_POWER_GPIO(x)	GPIO(x)
+#define GPIO_PANEL_AUX_POWER_ON	PANEL_AUX_POWER_GPIO(CONFIG_MAINBOARD_GPIO_PIN_FOR_PANEL_AUX_POWER)
+#define PANEL_BIAS_GPIO(x)	GPIO(x)
+#define GPIO_PANEL_BIAS_EN	PANEL_BIAS_GPIO(CONFIG_MAINBOARD_GPIO_PIN_FOR_PANEL_BIAS)
+#define PANEL_RESET_GPIO(x)	GPIO(x)
+#define GPIO_PANEL_RESET	PANEL_RESET_GPIO(CONFIG_MAINBOARD_GPIO_PIN_FOR_PANEL_RESET)
 #define GPIO_PANEL_HPD		GPIO(119)
 
 /* Touchscreen specific GPIOs */
 #define TS_POWER_GPIO(x)	GPIO(x)
 #define GPIO_TS_POWER_EN	TS_POWER_GPIO(CONFIG_MAINBOARD_GPIO_PIN_FOR_TOUCHSCREEN_POWER)
+#define TS_RESET_GPIO(x)	GPIO(x)
+#define GPIO_TS_RESET_L		TS_RESET_GPIO(CONFIG_MAINBOARD_GPIO_PIN_FOR_TOUCHSCREEN_RESET)
 
 /* Charging GPIOs */
 #define GPIO_PARALLEL_CHARGING_CFG GPIO(71)
@@ -54,7 +64,8 @@
 #endif
 
 /* USB Camera specific GPIOs */
-#define GPIO_USB_CAM_RESET_L	GPIO(10)
+#define USB_CAM_RESET_GPIO(x)	GPIO(x)
+#define GPIO_USB_CAM_RESET_L	USB_CAM_RESET_GPIO(CONFIG_MAINBOARD_GPIO_PIN_FOR_CAM_RESET)
 #define GPIO_USB_CAM_ENABLE	GPIO(206)
 
 /* USB-C1 port specific GPIOs */
@@ -74,8 +85,6 @@
 #define BACKLIGHT_PWM_PMIC_GPIO 5
 #define BACKLIGHT_PWM_PMIC_ID PMIC_A_SLAVE_ID
 
-#define DEAD_BATT_CHG_THRESHOLD_MAH 100
-
 void setup_chromeos_gpios(void);
 bool is_off_mode(void);
 void configure_parallel_charging(void);
@@ -84,12 +93,17 @@ void configure_debug_access_port(void);
 void enable_slow_battery_charging(void);
 void disable_slow_battery_charging(void);
 void launch_charger_applet(enum boot_mode_t boot_mode);
+void chromeec_finalize_and_poweroff(bool skip_heartbeat);
 bool platform_get_battery_soc_information(uint32_t *batt_pct);
 void enable_fast_battery_charging(void);
 void init_sdam_config(void);
-void configure_dead_battery_boot(void);
+bool is_pd_sync_sdam_data_valid(void);
+void save_pd_sync_sdam_data(void);
+void restore_pd_sync_sdam_data(void);
+void configure_avoid_pd_reset(void);
 void clear_pending_ec_events(void);
 bool is_fast_charge_ready(void);
+bool is_low_power_boot_with_charger(void);
 /* Detect an AC unplug event with optional software debouncing */
 int detect_ac_unplug_event(bool debounce);
 

@@ -61,15 +61,13 @@ static struct device_operations pci_domain_ops = {
 	.enable = &qcom_setup_pcie_host,
 };
 
+/* HYP (5 MiB/GiB) + ACDB (0.5 MiB/GiB) + 1 MiB S2 PT + 3 MiB SMMU debug */
 static uint64_t calc_acdb_carveout_size(void)
 {
-/*
- * Carevout calculation (in MiB) = (n*0.5)+1+81 where n is size of DDR in GiB.
- * Hyp debug buffer - 81 MiB
- * ACDB carveout - (n*0.5)+1
- */
+	uint64_t ddr_gib = region_sz(ddr_region) / GiB;
 
-	return (((region_sz(ddr_region) / GiB) / 2 + 1 + 81) * MiB);
+	return (ddr_gib * 11 / 2 + 4) * MiB;
+
 }
 
 static uint64_t calc_mte_size(void)
@@ -105,6 +103,11 @@ static void soc_read_resources(struct device *dev)
 	reserved_ram_range(dev, index++, (uintptr_t)_dram_pdp_ns, REGION_SIZE(dram_pdp_ns));
 	reserved_ram_range(dev, index++, (uintptr_t)_dram_tz_static, REGION_SIZE(dram_tz_static));
 	reserved_ram_range(dev, index++, (uintptr_t)_dram_adsp_rpc_heap, REGION_SIZE(dram_adsp_rpc_heap));
+	reserved_ram_range(dev, index++, (uintptr_t)_dram_oob, REGION_SIZE(dram_oob));
+	reserved_ram_range(dev, index++, (uintptr_t)_dram_oob_non_secure, REGION_SIZE(dram_oob_non_secure));
+	reserved_ram_range(dev, index++, (uintptr_t)_dram_spss, REGION_SIZE(dram_spss));
+	reserved_ram_range(dev, index++, (uintptr_t)_dram_soccp, REGION_SIZE(dram_soccp));
+	reserved_ram_range(dev, index++, (uintptr_t)_dram_soccp_dtb, REGION_SIZE(dram_soccp_dtb));
 	reserved_ram_range(dev, index++, (uintptr_t)_dram_pil, REGION_SIZE(dram_pil));
 	reserved_ram_range(dev, index++, (uintptr_t)_dram_ta, REGION_SIZE(dram_ta));
 	reserved_ram_range(dev, index++, (uintptr_t)_dram_llcc_lpi, REGION_SIZE(dram_llcc_lpi));
@@ -124,10 +127,7 @@ static void soc_read_resources(struct device *dev)
 	reserved_ram_range(dev, index++, (uintptr_t)_dram_spu_secure, REGION_SIZE(dram_spu_secure));
 	reserved_ram_range(dev, index++, (uintptr_t)_dram_smmu_pt, REGION_SIZE(dram_smmu_pt));
 	reserved_ram_range(dev, index++, (uintptr_t)_dram_bert, REGION_SIZE(dram_bert));
-	reserved_ram_range(dev, index++, (uintptr_t)_dram_oob_glink_always, REGION_SIZE(dram_oob_glink_always));
-	reserved_ram_range(dev, index++, (uintptr_t)_dram_oob_glink_assist, REGION_SIZE(dram_oob_glink_assist));
-	reserved_ram_range(dev, index++, (uintptr_t)_dram_oob_mdm_assist, REGION_SIZE(dram_oob_mdm_assist));
-	reserved_ram_range(dev, index++, (uintptr_t)_dram_oob_wlan_assist, REGION_SIZE(dram_oob_wlan_assist));
+	reserved_ram_range(dev, index++, (uintptr_t)_dram_oob_nc, REGION_SIZE(dram_oob_nc));
 	/* ACDB carveout region located at 0x8C0000000 - (n*5.5 + 1 + 3) where n is size of DDR */
 	reserved_ram_range(dev, index++,
 		(uintptr_t)_dram_space_1 + ACDB_CARVEOUT_OFFSET - calc_acdb_carveout_size(),
@@ -155,11 +155,6 @@ static void qtee_fw_config_load(void)
 					CONFIG_CBFS_PREFIX"/tzac_cfg");
 	if (!selfload(&tzac_cfg))
 		die("tzac_cfg load failed");
-
-	struct prog hypac_cfg = PROG_INIT(PROG_PAYLOAD,
-					CONFIG_CBFS_PREFIX"/hypac_cfg");
-	if (!selfload(&hypac_cfg))
-		die("hypac_cfg load failed");
 }
 
 static void soc_init(struct device *dev)

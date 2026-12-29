@@ -7,6 +7,7 @@
 #include <intelblocks/cfr.h>
 #include <variants.h>
 #include <common/cfr.h>
+#include <common/hda.h>
 
 static const struct pcie_pm_option_names pciexp_wifi_names = {
 	.clk_pm = "pciexp_wifi_clk_pm",
@@ -83,7 +84,7 @@ static const struct sm_object firmware_enable_amp = SM_DECLARE_BOOL({
 			  "Disabled: leave the speaker amp off for OS runtime "
 			  "sequencing.",
 	.default_value	= true,
-});
+}, WITH_DEP_VALUES(&hda_subsystem_id, STARLABS_HDA_SUBSYSTEM_ID_LEGACY));
 #endif
 
 static struct sm_obj_form audio_group = {
@@ -117,7 +118,6 @@ static struct sm_obj_form io_expansion_group = {
 	.ui_name = "I/O / Expansion",
 	.obj_list = (const struct sm_object *[]) {
 		&card_reader,
-		&thunderbolt,
 		NULL
 	},
 };
@@ -218,14 +218,6 @@ static struct sm_obj_form suspend_lid_group = {
 	},
 };
 
-static struct sm_obj_form virtualization_group = {
-	.ui_name = "Virtualization",
-	.obj_list = (const struct sm_object *[]) {
-		&vtd,
-		NULL
-	},
-};
-
 static struct sm_obj_form wireless_group = {
 	.ui_name = "Wireless",
 	.obj_list = (const struct sm_object *[]) {
@@ -248,7 +240,6 @@ static struct sm_obj_form *sm_root[] = {
 	&performance_group,
 	&security_group,
 	&suspend_lid_group,
-	&virtualization_group,
 	&wireless_group,
 	NULL
 };

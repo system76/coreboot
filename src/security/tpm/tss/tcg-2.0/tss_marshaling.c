@@ -497,7 +497,20 @@ static int unmarshal_get_capability(struct ibuf *ib,
 		for (i = 0; i < gcr->cd.data.assignedPCR.count; i++) {
 			TPMS_PCR_SELECTION *pp =
 				&gcr->cd.data.assignedPCR.pcrSelections[i];
-			rc |= ibuf_read(ib, pp, sizeof(TPMS_PCR_SELECTION));
+			uint8_t select[PCR_SELECT_MAX] = { 0 };
+			uint16_t hash;
+			uint8_t size, len;
+
+			if (ibuf_read_be16(ib, &hash) || ibuf_read_be8(ib, &size))
+				return -1;
+			/* PCRs beyond PCR_SELECT_MAX * 8 are not supported. */
+			len = MIN(size, sizeof(select));
+			if (ibuf_read(ib, select, len) || !ibuf_oob_drain(ib, size - len))
+				return -1;
+
+			pp->hash = hash;
+			pp->sizeofSelect = len;
+			memcpy(pp->pcrSelect, select, sizeof(select));
 		}
 		break;
 	default:
@@ -543,7 +556,7 @@ static int unmarshal_nv_read(struct ibuf *ib, struct nv_read_response *nvr)
 	if (nvr->params_size !=
 	    (nvr->buffer.t.size + sizeof(nvr->buffer.t.size))) {
 		printk(BIOS_ERR,
-		       "%s:%d - parameter/buffer %d/%d size mismatch",
+		       "%s:%d - parameter/buffer %d/%d size mismatch\n",
 		       __func__, __LINE__, nvr->params_size,
 		       nvr->buffer.t.size);
 		return -1;
@@ -684,9 +697,11 @@ struct tpm2_response *tpm_unmarshal_response(TPM_CC command, struct ibuf *ib)
 		       command, ibuf_remaining(ib));
 		return NULL;
 	}
-	if (rc)
+	if (rc) {
 		printk(BIOS_WARNING, "%s had one or more failures.\n",
 					__func__);
+		return NULL;
+	}
 
 	/* The entire message have been parsed. */
 	return &tpm2_static_resp;

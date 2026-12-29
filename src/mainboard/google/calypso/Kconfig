@@ -7,7 +7,6 @@ config BOARD_GOOGLE_CALYPSO_COMMON
 	# FIXME: keep ADB for development phase
 	select GBB_FLAG_ENABLE_ADB if VBOOT
 	select MAINBOARD_HAS_CHROMEOS
-	select MAINBOARD_REINIT_QUP_SE
 	select SOC_QUALCOMM_PCIE_ASYNCHRONOUS_INIT
 	select SOC_QUALCOMM_SPLIT_AOP_CBFS
 	select SPI_FLASH
@@ -47,11 +46,20 @@ config BOARD_GOOGLE_C1NV
 	select SOC_QUALCOMM_CALYPSO
 	select SPI_FREQ_100MHZ
 
+config BOARD_GOOGLE_C1NVS
+	select BOARD_GOOGLE_MODEL_MENSA
+	select DAP_USE_SMB1
+	select HAVE_DEBUG_ACCESS_PORT_SOURCE_SINK
+	select MAINBOARD_HAS_FINGERPRINT_VIA_USB
+	select SOC_QUALCOMM_CALYPSO
+	select SPI_FREQ_100MHZ
+
 config BOARD_GOOGLE_MODEL_CALYPSO
 	def_bool n
 	select BOARD_GOOGLE_BASEBOARD_CALYPSO
 	select BOARD_ROMSIZE_KB_65536
 	select FW_CONFIG
+	select FW_CONFIG_MAINBOARD_OVERRIDE
 	select MISSING_BOARD_RESET
 	select SOC_QUALCOMM_CDT
 
@@ -147,6 +155,29 @@ config VBOOT
 	select VBOOT_NO_BOARD_SUPPORT if !MAINBOARD_HAS_CHROME_EC
 	select VBOOT_VBNV_FLASH
 
+config MAINBOARD_HAS_SINGLE_USB_C_PORT
+	bool
+	default n
+	help
+	  Select this if the mainboard is populated with only a single SMB
+	  charger IC (SMB1).
+
+config MAINBOARD_HAS_DUAL_USB_C_PORT
+	bool
+	default n
+	help
+	  Select this if the mainboard is populated with dual SMB
+	  charger ICs (SMB1 and SMB2).
+
+config MAINBOARD_SMB_COUNT
+	int
+	range 1 3
+	default 1 if MAINBOARD_HAS_SINGLE_USB_C_PORT
+	default 2 if MAINBOARD_HAS_DUAL_USB_C_PORT
+	default 3
+	help
+	  Number of SMB charger ICs populated on the mainboard.
+
 ##########################################################
 #### Update below when adding a new derivative board. ####
 ##########################################################
@@ -156,7 +187,7 @@ config DEVICETREE
 config MAINBOARD_PART_NUMBER
 	default "Calypso" if BOARD_GOOGLE_CALYPSO
 	default "Mensa" if BOARD_GOOGLE_MENSA
-	default "C1nv" if BOARD_GOOGLE_C1NV
+	default "C1nv" if BOARD_GOOGLE_C1NV || BOARD_GOOGLE_C1NVS
 
 config DRIVER_TPM_I2C_BUS
 	depends on I2C_TPM
@@ -194,6 +225,10 @@ config MAINBOARD_REINIT_QUP_SE
 config FMDFILE
 	default "src/mainboard/\$(CONFIG_MAINBOARD_DIR)/chromeos.fmd" if MAINBOARD_HAS_GOOGLE_TPM
 	default "src/mainboard/\$(CONFIG_MAINBOARD_DIR)/chromeos-nogsc.fmd"
+
+config PLATFORM_POST_RENDER_DELAY_SEC
+	int
+	default 15
 
 config BATTERY_TRICKLE_VOLTAGE_MV
 	int

@@ -23,21 +23,22 @@
  */
 static void clear_rx_training_mode(struct sysinfo *ctrl, const uint8_t channel)
 {
+	const struct channel_data *ch = &ctrl->ch[channel];
 	for (uint8_t byte = 0; byte < ctrl->lanes; byte++)
-		mchbar_write32(DQ_CONTROL_2(channel, byte), ctrl->dq_control_2[channel][byte]);
+		ddrio_write(ctrl, DDRIO_CTRL_2, channel, byte, ch->dq_ctrl_2[byte].raw);
 
 	if (ctrl->lpddr) {
 		union ddr_data_control_0_reg data_control_0 = {
-			.raw = mchbar_read32(DDR_DATA_ch_CONTROL_0(channel)),
+			.raw = ddrio_read(ctrl, DDRIO_CTRL_0, channel, 0xff),
 		};
 		data_control_0.odt_samp_extend_en = 0;
-		mchbar_write32(DDR_DATA_ch_CONTROL_0(channel), data_control_0.raw);
+		ddrio_write(ctrl, DDRIO_CTRL_0, channel, 0xff, data_control_0.raw);
 		tick_delay(1);
 		data_control_0.rx_training_mode = 0;
-		mchbar_write32(DDR_DATA_ch_CONTROL_0(channel), data_control_0.raw);
+		ddrio_write(ctrl, DDRIO_CTRL_0, channel, 0xff, data_control_0.raw);
 		tick_delay(1);
 	}
-	mchbar_write32(DDR_DATA_ch_CONTROL_0(channel), ctrl->dq_control_0[channel]);
+	ddrio_write(ctrl, DDRIO_CTRL_0, channel, 0xff, ch->dq_ctrl_0.raw);
 }
 
 static void set_rxdqs_edges_to_midpoint(struct sysinfo *ctrl)
@@ -94,12 +95,12 @@ static void leave_mpr_train_ddr_mode(struct sysinfo *ctrl, const uint8_t rank)
 	}
 }
 
-enum raminit_status train_read_mpr(struct sysinfo *ctrl)
+enum nri_status train_read_mpr(struct sysinfo *ctrl)
 {
 	set_rxdqs_edges_to_midpoint(ctrl);
 	clear_data_offset_train_all(ctrl);
 	setup_io_test_mpr(ctrl, ctrl->chanmap, LOOPCOUNT_INFINITE, NSOE);
-	enum raminit_status status = RAMINIT_STATUS_SUCCESS;
+	enum nri_status status = NRI_STATUS_SUCCESS;
 	for (uint8_t rank = 0; rank < NUM_SLOTRANKS; rank++) {
 		if (!does_rank_exist(ctrl, rank))
 			continue;
@@ -137,25 +138,23 @@ enum raminit_status train_read_mpr(struct sysinfo *ctrl)
 				if (!rank_in_ch(ctrl, rank, channel))
 					continue;
 
+				const struct channel_data *ch = &ctrl->ch[channel];
 				for (uint8_t byte = 0; byte < ctrl->lanes; byte++) {
-					union ddr_data_control_2_reg data_control_2 = {
-						.raw = ctrl->dq_control_2[channel][byte],
-					};
+					union ddr_data_control_2_reg data_control_2;
+					data_control_2 = ch->dq_ctrl_2[byte];
 					data_control_2.force_bias_on = 1;
 					data_control_2.force_rx_on   = 1;
 					data_control_2.leaker_comp   = 0;
-					mchbar_write32(DQ_CONTROL_2(channel, byte),
+					ddrio_write(ctrl, DDRIO_CTRL_2, channel, byte,
 						data_control_2.raw);
 				}
-				union ddr_data_control_0_reg data_control_0 = {
-					.raw = ctrl->dq_control_0[channel],
-				};
+				union ddr_data_control_0_reg data_control_0 = ch->dq_ctrl_0;
 				data_control_0.rx_training_mode   = 1;
 				data_control_0.force_odt_on       = !ctrl->lpddr;
 				data_control_0.en_read_preamble   = 0;
 				data_control_0.odt_samp_extend_en = ctrl->lpddr;
-				const uint32_t reg_offset = DDR_DATA_ch_CONTROL_0(channel);
-				mchbar_write32(reg_offset, data_control_0.raw);
+				ddrio_write(ctrl, DDRIO_CTRL_0, channel, 0xff,
+					data_control_0.raw);
 			}
 			run_mpr_io_test(false);
 			for (uint8_t channel = 0; channel < NUM_CHANNELS; channel++) {
@@ -164,7 +163,7 @@ enum raminit_status train_read_mpr(struct sysinfo *ctrl)
 
 				printk(RMPR_PLOT, "\t");
 				for (uint8_t byte = 0; byte < ctrl->lanes; byte++) {
-					uint32_t fb = get_data_train_feedback(channel, byte);
+					uint32_t fb = get_data_train_fb(ctrl, channel, byte);
 					const bool pass = fb == 1;
 					printk(RMPR_PLOT, pass ? ". " : "# ");
 					linear_record_pass(
@@ -200,7 +199,7 @@ enum raminit_status train_read_mpr(struct sysinfo *ctrl)
 					printk(BIOS_ERR,
 						"Bad eye (lwidth %d <= min %d) for byte %u\n",
 						lwidth, RMPR_MIN_WIDTH, byte);
-					status = RAMINIT_STATUS_RMPR_FAILURE;
+					status = NRI_STATUS_RMPR_FAILURE;
 				}
 				/*
 				 * The MPR center may not be ideal on certain platforms for

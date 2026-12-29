@@ -26,6 +26,8 @@
 #define MAX_SPMI_RETRIES    6
 #define SPMI_RETRY_DELAY_MS 50
 
+#define SPMI_APID_CACHE_VALID	BIT(15)
+
 // Individual register block per APID
 struct qcom_spmi_regs {
 	uint32_t cmd;
@@ -56,12 +58,22 @@ struct qcom_spmi qcom_spmi = {
 
 static struct qcom_spmi_regs *find_apid(uint32_t addr)
 {
-	size_t i;
+	static uint16_t ppid_cache[SPMI_PMIC_ARB_APID_COUNT];
+	static bool cache_initialized;
 	uint32_t target_ppid = SPMI_PPID_FROM_ADDR(addr);
 
-	for (i = 0U; i < qcom_spmi.num_apid; i++) {
-		uint32_t reg = read32(&qcom_spmi.apid_map[i]);
-		if ((reg != 0U) && (target_ppid == SPMI_PPID_FROM_REG(reg)))
+	if (!cache_initialized) {
+		for (size_t i = 0U; i < qcom_spmi.num_apid; i++) {
+			uint32_t reg = read32(&qcom_spmi.apid_map[i]);
+			ppid_cache[i] = (reg != 0U) ?
+				((SPMI_PPID_FROM_REG(reg) >> SPMI_APID_CACHE_SHIFT) | SPMI_APID_CACHE_VALID) : 0U;
+		}
+		cache_initialized = true;
+	}
+
+	uint16_t match = (target_ppid >> SPMI_APID_CACHE_SHIFT) | SPMI_APID_CACHE_VALID;
+	for (size_t i = 0U; i < qcom_spmi.num_apid; i++) {
+		if (ppid_cache[i] == match)
 			return &qcom_spmi.regs_per_apid[i];
 	}
 

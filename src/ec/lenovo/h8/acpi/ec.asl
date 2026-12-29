@@ -233,14 +233,34 @@ Device(EC)
 		^HKEY.RHK (0x08)
 	}
 
+#ifdef EC_LENOVO_H8_EXTENDED_FN_LAYOUT
+	/* Fn-F9: settings window */
+	Method (_Q66, 0, NotSerialized)
+	{
+		^HKEY.RHK (0x09)
+	}
+
+	/* Fn-F10: Bluetooth */
+	Method (_Q60, 0, NotSerialized)
+	{
+		^HKEY.RHKX (0x1314)
+	}
+
+	/* Fn-F11: keyboard settings */
+	Method (_Q61, 0, NotSerialized)
+	{
+		^HKEY.RHKX (0x1315)
+	}
+
+	/* Fn-F12: favorite application */
+	Method (_Q62, 0, NotSerialized)
+	{
+		^HKEY.RHKX (0x1311)
+	}
+#else
 	Method (_Q66, 0, NotSerialized)
 	{
 		^HKEY.RHK (0x0A)
-	}
-
-	Method (_Q6A, 0, NotSerialized)
-	{
-		^HKEY.RHK (0x1B)
 	}
 
 	Method (_Q1A, 0, NotSerialized)
@@ -267,6 +287,7 @@ Device(EC)
 	{
 		^HKEY.RHK (0x0F)
 	}
+#endif
 
 	Method (_Q1F, 0, NotSerialized)
 	{
@@ -296,6 +317,11 @@ Device(EC)
 	Method (_Q1D, 0, NotSerialized)
 	{
 		^HKEY.RHK (0x1A)
+	}
+
+	Method (_Q6A, 0, NotSerialized)
+	{
+		^HKEY.RHK (0x1B)
 	}
 
 	Method (_Q5C, 0, NotSerialized)

@@ -30,10 +30,10 @@ bool mainboard_needs_pcie_init(void)
 	uint32_t sku = sku_id();
 
 	if (sku == CROS_SKU_UNKNOWN) {
-		printk(BIOS_WARNING, "Unknown SKU (%#x); assuming PCIe", sku);
+		printk(BIOS_WARNING, "Unknown SKU (%#x); assuming PCIe\n", sku);
 		return true;
 	} else if (sku == CROS_SKU_UNPROVISIONED) {
-		printk(BIOS_WARNING, "Unprovisioned SKU (%#x); assuming PCIe", sku);
+		printk(BIOS_WARNING, "Unprovisioned SKU (%#x); assuming PCIe\n", sku);
 		return true;
 	}
 
@@ -52,7 +52,7 @@ bool mainboard_needs_pcie_init(void)
 	return false;
 }
 
-static void configure_backlight(bool enable)
+static void configure_backlight(struct panel_description *panel, bool enable)
 {
 	gpio_output(GPIO_AP_EDP_BKLTEN, enable);
 	gpio_output(GPIO_BL_PWM_1V8, enable);

@@ -203,12 +203,13 @@ struct cb_console {
 	u16 type;
 };
 
-#define CB_TAG_CONSOLE_SERIAL8250 0
-#define CB_TAG_CONSOLE_VGA        1 // OBSOLETE
-#define CB_TAG_CONSOLE_BTEXT      2 // OBSOLETE
-#define CB_TAG_CONSOLE_LOGBUF     3 // OBSOLETE
-#define CB_TAG_CONSOLE_SROM       4 // OBSOLETE
-#define CB_TAG_CONSOLE_EHCI       5
+#define CB_TAG_CONSOLE_SERIAL_IO   0
+#define CB_TAG_CONSOLE_VGA         1 // OBSOLETE
+#define CB_TAG_CONSOLE_BTEXT       2 // OBSOLETE
+#define CB_TAG_CONSOLE_LOGBUF      3 // OBSOLETE
+#define CB_TAG_CONSOLE_SROM        4 // OBSOLETE
+#define CB_TAG_CONSOLE_EHCI        5
+#define CB_TAG_CONSOLE_SERIAL_MMIO 6
 
 struct cb_forward {
 	u32 tag;
@@ -389,7 +390,7 @@ struct cb_board_config {
 	uint32_t board_id;
 	uint32_t ram_code;
 	uint32_t sku_id;
-	uint32_t soc_id;
+	cb_uint64_t fw_config_override_mask;
 };
 
 #define CB_MAX_SERIALNO_LENGTH	32

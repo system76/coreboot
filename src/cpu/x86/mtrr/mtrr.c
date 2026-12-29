@@ -9,7 +9,6 @@
  */
 
 #include <assert.h>
-#include <bootstate.h>
 #include <commonlib/helpers.h>
 #include <console/console.h>
 #include <cpu/amd/mtrr.h>
@@ -123,11 +122,20 @@ static int filter_vga_wrcomb(struct device *dev, struct resource *res)
 		return 0;
 
 	/*
-	 * Only mark 32-bit BARs as WC. Some platforms expose additional large
-	 * prefetchable BARs above 4GiB for the iGPU, and tagging those as WC
-	 * can fragment the address space enough to exhaust variable MTRRs.
-	 * Keeping the below-4GiB framebuffer WC is the priority for payload UI
-	 * performance.
+	 * A driver that knows a BAR benefits from write-combining (e.g. a
+	 * framebuffer aperture) can explicitly request it with
+	 * IORESOURCE_WRCOMB. Honor that request regardless of where the
+	 * allocator placed the BAR.
+	 */
+	if (res->flags & IORESOURCE_WRCOMB)
+		return 1;
+
+	/*
+	 * Otherwise only mark 32-bit BARs as WC. Some platforms expose
+	 * additional large prefetchable BARs above 4GiB for the iGPU, and
+	 * tagging those as WC can fragment the address space enough to
+	 * exhaust variable MTRRs. Keeping the below-4GiB framebuffer WC is
+	 * the priority for payload UI performance.
 	 */
 	if (res->size != 0 && res->base >= 0x100000000ULL)
 		return 0;
@@ -992,11 +1000,8 @@ void mtrr_use_temp_range(uintptr_t begin, size_t size, int type)
 	       (long long)begin, (long long)begin + size - 1, (long long)size, type);
 }
 
-static void remove_temp_solution(void *unused)
+void mtrr_remove_temp_ranges(void)
 {
 	if (put_back_original_solution)
 		commit_var_mtrrs(&mtrr_global_solution);
 }
-
-BOOT_STATE_INIT_ENTRY(BS_OS_RESUME, BS_ON_ENTRY, remove_temp_solution, NULL);
-BOOT_STATE_INIT_ENTRY(BS_PAYLOAD_BOOT, BS_ON_ENTRY, remove_temp_solution, NULL);

@@ -149,7 +149,7 @@ static void gpio_configure_owner(const struct pad_config *cfg,
 	pin = relative_pad_in_comm(comm, cfg->pad);
 
 	/* Based on the gpio pin number configure the corresponding bit in
-	 * HOSTSW_OWN register. Value of 0x1 indicates GPIO Driver onwership.
+	 * HOSTSW_OWN register. Value of 0x1 indicates GPIO Driver ownership.
 	 */
 	hostsw_own_offset = comm->host_own_reg_0;
 	hostsw_own_offset += gpio_group_index_scaled(comm, pin,
@@ -601,58 +601,6 @@ gpio_pad_config_lock_using_sbi(const struct gpio_lock_config *pad_info,
 	}
 }
 
-int gpio_lock_pads(const struct gpio_lock_config *pad_list, const size_t count)
-{
-	const struct pad_community *comm;
-	uint16_t offset;
-	size_t rel_pad;
-	gpio_t pad;
-
-	if (!CONFIG(SOC_INTEL_COMMON_BLOCK_SMM_LOCK_GPIO_PADS))
-		return -1;
-
-	/*
-	 * FSP-S will unlock all the GPIO pads and hide the P2SB device.  With
-	 * the device hidden, we will not be able to send the sideband interface
-	 * message to lock the GPIO configuration. Therefore, we need to unhide
-	 * the P2SB device which can only be done in SMM requiring that this
-	 * function is called from SMM.
-	 */
-	if (!ENV_SMM) {
-		printk(BIOS_ERR, "%s: Error: must be called from SMM!\n", __func__);
-		return -1;
-	}
-
-	if ((pad_list == NULL) || (count == 0)) {
-		printk(BIOS_ERR, "%s: Error: pad_list null or count = 0!\n", __func__);
-		return -1;
-	}
-
-	p2sb_unhide();
-
-	for (int x = 0; x < count; x++) {
-		pad = pad_list[x].pad;
-		comm = gpio_get_community(pad);
-		rel_pad = relative_pad_in_comm(comm, pad);
-		offset = comm->pad_cfg_lock_offset;
-		if (!offset) {
-			printk(BIOS_ERR, "%s: Error: offset not defined for pad %d!\n",
-					__func__, pad);
-			continue;
-		}
-		/* PADCFGLOCK and PADCFGLOCKTX registers for each community are contiguous */
-		offset += gpio_group_index_scaled(comm, rel_pad, 2 * sizeof(uint32_t));
-
-		const uint32_t bit_mask = gpio_bitmask_within_group(comm, rel_pad);
-
-		gpio_pad_config_lock_using_sbi(&pad_list[x], comm->port, offset, bit_mask);
-	}
-
-	p2sb_hide();
-
-	return 0;
-}
-
 static void
 gpio_pad_config_lock_using_pcr(const struct gpio_lock_config *pad_info,
 	uint8_t pid, uint16_t offset, const uint32_t bit_mask)
@@ -672,22 +620,15 @@ gpio_pad_config_lock_using_pcr(const struct gpio_lock_config *pad_info,
 	}
 }
 
-static int gpio_non_smm_lock_pad(const struct gpio_lock_config *pad_info)
+/*
+ * Set the lock bits of a single pad using the method selected by the SoC.
+ * Checks that depend on the calling environment are left to the callers.
+ */
+static int gpio_pad_config_lock(const struct gpio_lock_config *pad_info)
 {
 	const struct pad_community *comm = gpio_get_community(pad_info->pad);
 	uint16_t offset;
 	size_t rel_pad;
-
-	if (!pad_info) {
-		printk(BIOS_ERR, "%s: Error: pad_info is null!\n", __func__);
-		return -1;
-	}
-
-	if (cpu_soc_is_in_untrusted_mode()) {
-		printk(BIOS_ERR, "%s: Error: IA Untrusted Mode enabled, can't lock pad!\n",
-					__func__);
-		return -1;
-	}
 
 	rel_pad = relative_pad_in_comm(comm, pad_info->pad);
 	offset = comm->pad_cfg_lock_offset;
@@ -717,6 +658,56 @@ static int gpio_non_smm_lock_pad(const struct gpio_lock_config *pad_info)
 	return 0;
 }
 
+int gpio_lock_pads(const struct gpio_lock_config *pad_list, const size_t count)
+{
+	if (!CONFIG(SOC_INTEL_COMMON_BLOCK_SMM_LOCK_GPIO_PADS))
+		return -1;
+
+	/*
+	 * FSP-S will unlock all the GPIO pads and hide the P2SB device.  With
+	 * the device hidden, we will not be able to send the sideband interface
+	 * message to lock the GPIO configuration. Therefore, we need to unhide
+	 * the P2SB device which can only be done in SMM requiring that this
+	 * function is called from SMM.
+	 */
+	if (!ENV_SMM) {
+		printk(BIOS_ERR, "%s: Error: must be called from SMM!\n", __func__);
+		return -1;
+	}
+
+	if ((pad_list == NULL) || (count == 0)) {
+		printk(BIOS_ERR, "%s: Error: pad_list null or count = 0!\n", __func__);
+		return -1;
+	}
+
+	if (CONFIG(SOC_INTEL_COMMON_BLOCK_GPIO_LOCK_USING_SBI))
+		p2sb_unhide();
+
+	for (int x = 0; x < count; x++)
+		gpio_pad_config_lock(&pad_list[x]);
+
+	if (CONFIG(SOC_INTEL_COMMON_BLOCK_GPIO_LOCK_USING_SBI))
+		p2sb_hide();
+
+	return 0;
+}
+
+static int gpio_non_smm_lock_pad(const struct gpio_lock_config *pad_info)
+{
+	if (!pad_info) {
+		printk(BIOS_ERR, "%s: Error: pad_info is null!\n", __func__);
+		return -1;
+	}
+
+	if (cpu_soc_is_in_untrusted_mode()) {
+		printk(BIOS_ERR, "%s: Error: IA Untrusted Mode enabled, can't lock pad!\n",
+					__func__);
+		return -1;
+	}
+
+	return gpio_pad_config_lock(pad_info);
+}
+
 int gpio_lock_pad(const gpio_t pad, enum gpio_lock_action lock_action)
 {
 	/* Skip locking GPIO PAD in early stages or in recovery mode */
@@ -728,7 +719,12 @@ int gpio_lock_pad(const gpio_t pad, enum gpio_lock_action lock_action)
 		.lock_action = lock_action
 	};
 
-	if (!ENV_SMM && !CONFIG(SOC_INTEL_COMMON_BLOCK_SMM_LOCK_GPIO_PADS))
+	/*
+	 * gpio_lock_pads() only works in SMM. Pads locked while configuring
+	 * them, i.e. from the pad tables in ramstage, have to go through the
+	 * non-SMM path even when the SoC also locks pads from SMM.
+	 */
+	if (!ENV_SMM)
 		return gpio_non_smm_lock_pad(&pads);
 
 	return gpio_lock_pads(&pads, 1);
@@ -1088,3 +1084,30 @@ unsigned int gpio_get_pad_cpu_portid(gpio_t pad)
 	const struct pad_community *comm = gpio_get_community(pad);
 	return comm->cpu_port;
 }
+
+/* Revoke HOSTIA_POSTBOOT_SAI access to GPIO lock registers across all communities. */
+static void gpio_lock_disable_postboot_sai(void *unused)
+{
+	const struct pad_community *comm;
+	size_t gpio_communities = 0, i;
+
+	if (!CONFIG(SOC_INTEL_COMMON_BLOCK_GPIO_LOCK_SAI))
+		return;
+
+	if (vboot_recovery_mode_enabled())
+		return;
+
+	comm = soc_gpio_get_community(&gpio_communities);
+	if (!comm)
+		return;
+
+	for (i = 0; i < gpio_communities; i++, comm++) {
+		pcr_rmw32(comm->port, GPIO_SAI_LOCK_GRP_RWAC_DW0,
+			  ~SAI_HOSTIA_POSTBOOT, 0);
+		pcr_rmw32(comm->port, GPIO_SAI_LOCK_GRP_RCP_DW0,
+			  ~SAI_HOSTIA_POSTBOOT, 0);
+	}
+}
+
+BOOT_STATE_INIT_ENTRY(BS_DEV_RESOURCES, BS_ON_EXIT,
+		      gpio_lock_disable_postboot_sai, NULL);

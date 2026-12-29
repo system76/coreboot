@@ -123,7 +123,7 @@ static void test_lb_add_console(void **state)
 {
 	struct lb_header *header = *state;
 
-	lb_add_console(LB_TAG_CONSOLE_SERIAL8250MEM, header);
+	lb_add_console(LB_TAG_CONSOLE_SERIAL_MMIO, header);
 	assert_int_equal(1, header->table_entries);
 	/* Table bytes and checksum should be zero, because it is updated with size of previous
 	   record or when table is closed. No previous record is present. */
@@ -136,8 +136,8 @@ static void test_multiple_entries(void **state)
 	struct lb_header *header = *state;
 
 	/* Add two entries */
-	lb_add_console(LB_TAG_CONSOLE_SERIAL8250, header);
-	lb_add_console(LB_TAG_CONSOLE_SERIAL8250MEM, header);
+	lb_add_console(LB_TAG_CONSOLE_SERIAL_IO, header);
+	lb_add_console(LB_TAG_CONSOLE_SERIAL_MMIO, header);
 
 	assert_int_equal(2, header->table_entries);
 	assert_int_equal(sizeof(struct lb_console), header->table_bytes);
@@ -228,7 +228,7 @@ void bootmem_write_memory_table(struct lb_memory *mem)
 enum cb_err fill_lb_serial(struct lb_serial *serial)
 {
 	serial->type = LB_SERIAL_TYPE_MEMORY_MAPPED;
-	serial->baseaddr = 0xFEDC6000;
+	lb_serial_set_baseaddr(serial, 0xfedc6000);
 	serial->baud = 115200;
 	serial->regwidth = 1;
 	serial->input_hertz = 115200 * 16;
@@ -415,10 +415,11 @@ static void test_write_tables(void **state)
 		case LB_TAG_SERIAL:
 			assert_int_equal(sizeof(struct lb_serial), record->size);
 
-			/* This struct have the same values as created in uart_fill_lb() */
+			/* This struct have the same values as created in fill_lb_serial() */
 			const struct lb_serial *serial = (struct lb_serial *)record;
 			assert_int_equal(LB_SERIAL_TYPE_MEMORY_MAPPED, serial->type);
-			assert_int_equal(0xFEDC6000, serial->baseaddr);
+			assert_int_equal(0xfedc6000, serial->baseaddr_deprecated);
+			assert_int_equal(0xfedc6000, serial->baseaddr);
 			assert_int_equal(115200, serial->baud);
 			assert_int_equal(1, serial->regwidth);
 			assert_int_equal(115200 * 16, serial->input_hertz);
@@ -428,7 +429,7 @@ static void test_write_tables(void **state)
 
 			/* This struct have the same values as created in uart_fill_lb() */
 			const struct lb_console *console = (struct lb_console *)record;
-			assert_int_equal(LB_TAG_CONSOLE_SERIAL8250MEM, console->type);
+			assert_int_equal(LB_TAG_CONSOLE_SERIAL_MMIO, console->type);
 			break;
 		case LB_TAG_VERSION_TIMESTAMP:
 			assert_int_equal(sizeof(struct lb_timestamp), record->size);
@@ -483,12 +484,15 @@ static void test_write_tables(void **state)
 			const struct lb_board_config *board_config =
 				(struct lb_board_config *)record;
 			const lb_uint64_t expected_fw_version = fw_config_get();
+			const lb_uint64_t expected_override_mask = fw_config_get_override_mask();
 			assert_memory_equal(&expected_fw_version, &board_config->fw_config,
+					    sizeof(lb_uint64_t));
+			assert_memory_equal(&expected_override_mask,
+					    &board_config->fw_config_override_mask,
 					    sizeof(lb_uint64_t));
 			assert_int_equal(board_id(), board_config->board_id);
 			assert_int_equal(ram_code(), board_config->ram_code);
 			assert_int_equal(sku_id(), board_config->sku_id);
-			assert_int_equal(soc_id(), board_config->soc_id);
 			break;
 		case LB_TAG_ACPI_RSDP:
 			assert_int_equal(sizeof(struct lb_acpi_rsdp), record->size);

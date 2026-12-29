@@ -120,6 +120,18 @@ static inline void fast_spi_write(enum fast_spi_dma_register reg, uint32_t value
 	pci_write_config32(FAST_SPI_DEV, reg, value);
 }
 
+/* The lock bit can only be cleared by a platform reset. */
+static bool fast_spi_dma_is_locked(void)
+{
+	static bool locked;
+
+	if (!locked) {
+		union fast_spi_dma_control control = {fast_spi_read(FAST_SPI_DMA_CONTROL)};
+		locked = control.fields.lock;
+	}
+	return locked;
+}
+
 /*
  * Perform a DMA transfer using the Fast SPI interface.
  *
@@ -238,12 +250,12 @@ static enum cb_err fast_spi_dma_mmap_readat(const struct region_device *rd, void
 {
 	ssize_t count = mmap_ops->readat(rd, b, offset, size);
 	if (count < 0) {
-		printk(BIOS_ERR, "Fast-SPI: Failed to read %zu bytes", size);
+		printk(BIOS_ERR, "Fast-SPI: Failed to read %zu bytes\n", size);
 		return CB_ERR;
 	}
 	*transferred += count;
 	if (count != size) {
-		printk(BIOS_ERR, "Fast-SPI: Partial read detected %zu/%zu bytes",
+		printk(BIOS_ERR, "Fast-SPI: Partial read detected %zu/%zu bytes\n",
 		       count, size);
 		return CB_ERR;
 	}
@@ -389,7 +401,7 @@ static ssize_t fast_spi_dma_transfer(const struct region_device *rd, void *b,
 		memmove((char *)b + early_bytes, b, transferred);
 		ret = fast_spi_dma_mmap_readat(rd, b, offset, early_bytes, &transferred);
 		if (ret != CB_SUCCESS) {
-			printk(BIOS_ERR, "Fast-SPI: Failed to read leading DMA block bytes");
+			printk(BIOS_ERR, "Fast-SPI: Failed to read leading DMA block bytes\n");
 			return -1;
 		}
 	}
@@ -400,7 +412,7 @@ static ssize_t fast_spi_dma_transfer(const struct region_device *rd, void *b,
 		ret = fast_spi_dma_mmap_readat(rd, (char *)b + transferred,
 					       offset + transferred, remaining, &transferred);
 		if (ret != CB_SUCCESS) {
-			printk(BIOS_ERR, "Fast-SPI: Failed to read the remaining bytes");
+			printk(BIOS_ERR, "Fast-SPI: Failed to read the remaining bytes\n");
 			return transferred;
 		}
 	}
@@ -432,7 +444,8 @@ static ssize_t fast_spi_dma_readat(const struct region_device *rd, void *b,
 	/* Check if the size is greater than or equal to the DMA block alignment and if
 	   the destination buffer is aligned accordingly. */
 	if (size >= FAST_SPI_DMA_BLOCK_ALIGN &&
-	    IS_ALIGNED((uintptr_t)b, FAST_SPI_DMA_BLOCK_ALIGN)) {
+	    IS_ALIGNED((uintptr_t)b, FAST_SPI_DMA_BLOCK_ALIGN) &&
+	    !fast_spi_dma_is_locked()) {
 		ssize_t ret = fast_spi_dma_transfer(rd, b, offset, size);
 		if (ret != -1)
 			return ret;

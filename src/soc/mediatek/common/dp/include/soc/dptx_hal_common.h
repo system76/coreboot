@@ -7,6 +7,7 @@
 #define AUX_CMD_I2C_R		0x5
 #define AUX_CMD_NATIVE_R	0x9
 #define AUX_WAITREPLY_LPNUM	20000
+#define AUX_REPLY_TIMEOUT_US	5000
 
 #define DP_AUX_I2C_WRITE		0x0
 #define DP_AUX_I2C_READ			0x1
@@ -109,5 +110,6 @@ void dptx_hal_set_color_format(const struct mtk_dp *mtk_dp, u8 color_format);
 void dptx_hal_set_txrate(const struct mtk_dp *mtk_dp, u8 value);
 void dptx_hal_analog_power_en(const struct mtk_dp *mtk_dp, bool enable);
 void dptx_hal_phy_init(const struct mtk_dp *mtk_dp);
+bool dptx_hal_power_on_panel(const struct mtk_dp *mtk_dp);
 
 #endif /* SOC_MEDIATEK_COMMON_DP_DPTX_HAL_COMMON_H */

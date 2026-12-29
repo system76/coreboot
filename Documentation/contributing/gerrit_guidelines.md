@@ -29,7 +29,8 @@ platforms.
 recommendations for what could be changed to resolve the issue the patch
 addresses.
 * Don't modify other people's patches without their consent.
-* Be respectful to others when commenting. Don't use AI to reply to humans.
+* Be respectful to others when commenting. Don't use AI to reply to humans,
+other than closing a comment with "Ack" or "Done".
 * Don’t submit patches that you know will break other platforms.
 
 
@@ -121,7 +122,8 @@ colleagues are intelligent and do not intend disrespect. Resist the urge to
 retaliate against perceived verbal misconduct, such behavior is not
 conducive to getting patches merged. When receiving a comment from human
 reviewers, respect the time they put into it by writing your reply in person
-— do not respond with AI-generated answers (see
+— do not respond with AI-generated answers. The only exception is closing a
+comment with a plain "Ack" or "Done" (see
 [AI comment policy](#ai-comment-policy) for details).
 
 * Don’t submit code that you know will break other platforms. If your patch
@@ -144,10 +146,10 @@ Using '-s' with 'git commit' will automatically add a Signed-off-by line
 to your commit message.  Patches without a Signed-off-by should not be
 pushed to gerrit, and will be rejected by coreboot's CI system.
 
-You must use a known identity in the Signed-off-by line. Anonymous
-contributions cannot be committed! This can be anything sufficient to
-identify and contact the source of a contribution, such as your name or
-an established alias/nickname. Refer to [this LKML thread] and the
+You must use a real-world-identifiable name in the Signed-off-by line.
+Anonymous contributions cannot be committed! This can be your legal name, or an
+established alias/nickname that can be traced back to you in real life.
+Online-only identities are not permissible. Refer to [this LKML thread] and the
 [SCO-Linux disputes] for the rationale behind the DCO.
 
 Developer's Certificate of Origin 1.1
@@ -217,7 +219,10 @@ earlier patches in the train can hide comments, and make people review the
 code multiple times to see if anything has changed between revisions. When
 pushing long patch trains, it is recommended to only push the full patch
 train once - the initial time, and only to rebase three or four patches at
-a time.
+a time. Note that this recommendation only covers managing a train; whether
+a tree-wide cleanup or conversion is wanted at all must be agreed on before
+pushing it, as described in the [Refactoring](coding_style.md#refactoring)
+section of the coding style.
 
 * Run 'make what-jenkins-does' locally on patch trains before submitting.
 This helps verify that the patch train won’t tie up the jenkins builders
@@ -279,6 +284,17 @@ get that change to your local copy before re-pushing. It's also acceptable
 to add fixes for these sorts of comments to another patch, but it's
 recommended that that patch be pushed to gerrit before the initial patch
 gets submitted.
+
+* When closing review comments with Gerrit's short replies, choose between
+"Done" and "Ack" based on whether the code changed:
+
+  * **Done:** The requested change has been made and is included in the
+    uploaded patchset.
+  * **Ack** (Acknowledged): The comment has been read and no code change is
+    being made — for example, on an informational or non-actionable remark, or
+    when a reviewer closes their own comment once satisfied with the author's
+    response. If you are deferring a request or disagreeing with a suggestion,
+    write a short explanation instead of closing the thread with a bare "Ack".
 
 * Consider breaking up large individual patches into smaller patches
 grouped by areas. This makes the patches easier to review, but increases
@@ -408,7 +424,8 @@ submit AI-generated comments, but only if the decision to set the flag was made
 by you and not automated through AI.
 
 * Every AI-generated comment must be prefixed with `[AI-generated]`. Use exactly
-this string, nothing else, don't mention the name of the model used.
+this string, nothing else, don't mention the name of the model used. The only
+exception is a plain "Ack" or "Done" reply that closes a comment (see below).
 
 * You must manually review every AI-generated comment before posting it on
 Gerrit and ensure that it makes logical sense, actually relates to the patch in
@@ -434,15 +451,47 @@ the patch. You should ensure that your AI does the same and doesn't spam the
 author with hundreds of boilerplate comments.
 
 * You must *never* use an AI-generated comment to reply to another comment left
-by a human. This applies both to the case where you are the patch author and
-replying to review feedback, and the case where the author responded to (AI or
-human) review feedback and you are the reviewer claryfing your point.
+by a human, except to close it as described in the next rule. This applies both
+to the case where you are the patch author and replying to review feedback, and
+the case where the author responded to (AI or human) review feedback and you are
+the reviewer clarifying your point.
+
+* You may direct an AI agent to close a comment by replying "Ack" or "Done"
+(without the `[AI-generated]` prefix) and marking it resolved, once no further
+action is needed. Use "Done" for a requested change only once the change is in
+the patchset you uploaded; use "Ack" for a non-actionable comment (such as an
+informational note) or when closing your own comment as a reviewer once you are
+satisfied with the author's change. The reply must contain nothing else. You
+must read each comment and decide yourself that it can be closed before the
+agent closes it; don't let an agent close comments in bulk or on its own
+judgment. Like any other AI-generated comment, it is posted in your name and
+you are responsible for it being correct. If a comment asks a question, raises
+an unaddressed concern, or needs clarification, an explanation, discussion or
+disagreement, write that reply yourself, without AI.
 
 * It is permissible for human patch authors to close AI comments with few words
 and no detailed explanation if they make no sense or otherwise feel
 inapplicable. The reviewer whose AI posted those comments should then either
 reopen the comment and make their point without AI, or take this as a hint that
 they may need to review their AI-generated comments better before submission.
+
+AI-generated contributions
+--------------------------
+The person in the `Signed-off-by:` line is responsible for the entire
+contents of a commit, whether it was written by hand or with the help of
+AI tools (see the [Sign-off procedure](#sign-off-procedure)). Do not submit
+AI-generated code unless you fully understand what it does and can attest to its
+licensing provenance in accordance with the DCO. Review any AI-generated or
+AI-modified patch yourself before uploading it to Gerrit.
+
+No `AI-generated` tag is required. You may mention in the commit message that
+AI tools were used, but commit messages must never contain lines that credit
+or name a specific AI tool, agent, model or vendor, such as
+`Co-authored-by: <AI tool> <noreply@...>`, `Assisted-by:`, `Generated-by:` or
+"Generated with ...". These lines carry no useful information for the project
+and only advertise the tool. Many AI tools add them automatically, so remove
+them before pushing. `Co-authored-by:` and `Co-developed-by:` remain fine for
+human co-authors.
 
 Gerrit user roles
 -----------------

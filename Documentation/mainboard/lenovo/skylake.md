@@ -1,7 +1,7 @@
-# Lenovo ThinkPad T470s/T480/T480s/T580/X280
+# Lenovo ThinkPad T470s/T480/T480s/T560/T580/X280/X380 Yoga
 
 This page describes how to run coreboot on the Lenovo [Thinkpad T470s], [ThinkPad T480],
-[Thinkpad T480s], [Thinkpad T580], and [Thinkpad X280].
+[Thinkpad T480s], [ThinkPad T560], [Thinkpad T580], [Thinkpad X280], and [ThinkPad X380 Yoga].
 
 ## Important Notes
 
@@ -193,14 +193,11 @@ binaries if only flashing the `bios` region.
 
 ## Known Issues
 
-- Some Fn+F{1-12} keys aren't handled correctly
 - Nvidia dGPU is finicky
   - Needs option ROM
   - Power enable code is buggy
   - Proprietary driver does not work at all
   - Nouveau only works on linux 6.8-6.9
-- Headphone jack detection
-  - Both headphone jack and speakers work when manually selected via pulseaudio
 
 ## Verified Working
 
@@ -208,7 +205,8 @@ binaries if only flashing the `bios` region.
 - Integrated graphics init with libgfxinit
 - video output: internal (eDP), miniDP
 - ACPI support
-- keyboard and trackpoint
+- audio, including headphone jack detection
+- keyboard, including Fn hotkeys, and trackpoint
 - SATA
 - M.2 SATA SSD
 - NVMe
@@ -223,8 +221,10 @@ binaries if only flashing the `bios` region.
 [Thinkpad T470s]: https://pcsupport.lenovo.com/us/en/products/laptops-and-netbooks/thinkpad-t-series-laptops/thinkpad-t470s/
 [ThinkPad T480]: https://pcsupport.lenovo.com/us/en/products/laptops-and-netbooks/thinkpad-t-series-laptops/thinkpad-t480-type-20l5-20l6/
 [ThinkPad T480s]: https://pcsupport.lenovo.com/us/en/products/laptops-and-netbooks/thinkpad-t-series-laptops/thinkpad-t480s-type-20l7-20l8/
+[ThinkPad T560]: https://pcsupport.lenovo.com/us/en/products/laptops-and-netbooks/thinkpad-t-series-laptops/thinkpad-t560-type-20fh-20fj/
 [Thinkpad T580]: https://pcsupport.lenovo.com/us/en/products/laptops-and-netbooks/thinkpad-t-series-laptops/thinkpad-t580-type-20l9-20la/
 [Thinkpad X280]: https://pcsupport.lenovo.com/us/en/products/laptops-and-netbooks/thinkpad-x-series-laptops/thinkpad-x280-type-20kf-20ke/
+[ThinkPad X380 Yoga]: https://pcsupport.lenovo.com/us/en/products/laptops-and-netbooks/thinkpad-x-series-laptops/thinkpad-x380-yoga/
 [on Lenovo's site]: https://support.lenovo.com/us/en/downloads/ds502355-bios-update-utility-bootable-cd-for-windows-10-64-bit-linux-thinkpad-t480
 [from Lenovo's site]: https://pcsupport.lenovo.com/gb/en/products/laptops-and-netbooks/thinkpad-t-series-laptops/thinkpad-t480s-type-20l7-20l8/solutions/ht508988-critical-intel-thunderbolt-software-and-firmware-updates-thinkpad
 [how to externally flash the TB3 firmware]: https://libreboot.org/docs/install/t480.html#thunderbolt-issue-read-this-before-flashing

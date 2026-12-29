@@ -33,7 +33,8 @@ trivial patch so apply some common sense.
 
 	PLEASE check your patch with the automated style checker
 	(util/lint/checkpatch.pl) to catch trival style violations.
-	See https://www.coreboot.org/Coding_Style for guidance here.
+	See https://doc.coreboot.org/contributing/coding_style.html
+	for guidance here.
 
 	PLEASE document known bugs. If it doesn't work for everything
 	or does something very odd once a month document it.
@@ -42,7 +43,7 @@ trivial patch so apply some common sense.
 	of the OSDL certificate of contribution and should include a
 	Signed-off-by: line.  The current version of this "Developer's
 	Certificate of Origin" (DCO) is listed at
-	https://www.coreboot.org/Development_Guidelines#Sign-off_Procedure.
+	https://doc.coreboot.org/contributing/gerrit_guidelines.html#sign-off-procedure.
 
 4.	Make sure you have the right to send any changes you make. If you
 	do changes at work you may find your employer owns the patch
@@ -148,6 +149,13 @@ F:	src/mainboard/amd/majolica/
 F:	src/mainboard/amd/mandolin/
 F:	src/mainboard/amd/mayan/
 
+AMD PURICO MAINBOARD
+M:	Paul Grimes <paul.grimes@amd.com>
+S:	Maintained
+F:	src/mainboard/amd/purico/
+F:	src/mainboard/amd/common/turin/
+F:	Documentation/mainboard/amd/purico/
+
 AMD server family 19h reference boards
 M:	Felix Held <felix-coreboot@felixheld.de>
 S:	Maintained
@@ -157,6 +165,12 @@ AMD reference boards outside of family 17h and 19h
 S:	Orphan
 F:	src/mainboard/amd/gardenia/
 F:	src/mainboard/amd/pademelon/
+
+AMD TITANITE MAINBOARD
+M:	Paul Grimes <paul.grimes@amd.com>
+S:	Maintained
+F:	src/mainboard/amd/titanite/
+F:	Documentation/mainboard/amd/titanite/
 
 
 
@@ -354,6 +368,14 @@ M:	Matt DeVillier <matt.devillier@gmail.com>
 S:	Maintained
 F:	src/mainboard/google/brya/
 
+GOOGLE DOUGIE MAINBOARDS
+M:	Jakub Czapiga <czapiga@google.com>
+M:	Grzegorz Bernacki <bernacki@chromium.org>
+M:	Subrata Banik <subratabanik@google.com>
+M:	Kapil Porwal <kapilporwal@google.com>
+S:	Maintained
+F:	src/mainboard/google/dougie/
+
 GOOGLE FATCAT MAINBOARDS
 M:	Subrata Banik <subratabanik@google.com>
 M:	Kapil Porwal <kapilporwal@google.com>
@@ -371,9 +393,9 @@ S:	Maintained
 F:	src/mainboard/google/hatch/
 
 GOOGLE OCELOT MAINBOARDS
-M:	Nick Vaccaro <nvaccaro@chromium.org>
 M:	Pranava Y N <pranavayn@google.com>
 M:	Avi Uday <aviuday@google.com>
+M:	Caveh Jalali <caveh@chromium.org>
 F:	src/mainboard/google/ocelot/
 
 GOOGLE VOLTEER MAINBOARDS
@@ -1149,7 +1171,6 @@ F:	src/drivers/aspeed/ast2050/
 ACPI
 R:	Cliff Huang <cliff.huang@intel.com>
 M:	Lance Zhao <lance.zhao@gmail.com>
-M:	Tim Wawrzynczak <inforichland@gmail.com>
 S:	Supported
 F:	src/acpi/
 F:	src/arch/x86/acpi/

@@ -202,6 +202,10 @@ config LINUXBOOT_UROOT_CHECKOUT
 	string "U-root custom branch"
 	depends on LINUXBOOT_UROOT_CUSTOM
 
+config LINUXBOOT_UROOT_REPOSITORY
+	string "u-root Git repository"
+	default "https://github.com/u-root/u-root"
+
 config LINUXBOOT_UROOT_VERSION
 	string
 	default LINUXBOOT_UROOT_CHECKOUT if LINUXBOOT_UROOT_CUSTOM
@@ -323,10 +327,5 @@ config LINUXBOOT_INITRAMFS_COMPRESSION_XZ
 	depends on LINUXBOOT_BUILD_INITRAMFS
 
 endchoice
-
-config LINUXBOOT_INITRAMFS_SUFFIX
-	string
-	default "" if LINUXBOOT_INITRAMFS_COMPRESSION_NONE
-	default ".xz" if LINUXBOOT_INITRAMFS_COMPRESSION_XZ
 
 endif #PAYLOAD_LINUXBOOT

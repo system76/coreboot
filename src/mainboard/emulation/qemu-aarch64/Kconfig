@@ -22,6 +22,7 @@ config BOARD_SPECIFIC_OPTIONS
 	select MAINBOARD_HAS_NATIVE_VGA_INIT
 	select MISSING_BOARD_RESET
 	select ARM64_USE_ARM_TRUSTED_FIRMWARE
+	select DRIVERS_EMULATION_QEMU_FW_CFG
 	select PCI
 
 config ECAM_MMCONF_BASE_ADDRESS
@@ -42,7 +43,11 @@ config MAINBOARD_PART_NUMBER
 
 config MAX_CPUS
 	int
-	default 2
+	default 8
+	help
+	  The GICv2 only support 8 cores. When you enable GICv3 or specify
+	  more than 8 cores on the qemu cmdline using "-smp" this machine
+	  won't boot.
 
 config MAINBOARD_VENDOR
 	string

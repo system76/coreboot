@@ -3,6 +3,7 @@
 #ifndef CONSOLE_UART_H
 #define CONSOLE_UART_H
 
+#include <console/console.h>
 #include <stdint.h>
 #include <types.h>
 
@@ -69,27 +70,25 @@ static inline void *uart_platform_baseptr(unsigned int idx)
 
 void oxford_remap(unsigned int new_base);
 
-#define __CONSOLE_SERIAL_SUPPORT__ \
-	(CONFIG(CONSOLE_SERIAL) || CONFIG(CONSOLE_SERIAL_RUNTIME))
+#define __CONSOLE_SERIAL_RUNTIME_DECISION__ \
+	(CONFIG(CONSOLE_SERIAL_RUNTIME) || CONFIG(CONSOLE_SERIAL_ONLY_PAYLOAD))
 
-#define __CONSOLE_SERIAL_ENABLE__	(__CONSOLE_SERIAL_SUPPORT__ && \
-	(ENV_BOOTBLOCK || ENV_SEPARATE_ROMSTAGE || ENV_RAMSTAGE || ENV_SEPARATE_VERSTAGE \
-	 || ENV_POSTCAR || (ENV_SMM && CONFIG(DEBUG_SMI))))
+#define __CONSOLE_SERIAL_ACTIVE__ \
+	((CONFIG(CONSOLE_SERIAL) || CONFIG(CONSOLE_SERIAL_RUNTIME)) && \
+	 __CONSOLE_ENABLE__)
 
-/*
- * Whether the serial console should be used this stage.
- * With CONSOLE_SERIAL_RUNTIME, reads option "serial_console" (fallback:
- * CONSOLE_SERIAL). Result is cached for the life of the stage.
- * USE_UEFI_VARIABLE_STORE stubs option reads in separate verstage/postcar,
- * so those stages use the CONSOLE_SERIAL fallback only.
- */
-#if __CONSOLE_SERIAL_SUPPORT__
+/* Whether the console UART hardware gets initialized for this boot,
+   even if the current stage does not actively output to it. */
+#if __CONSOLE_SERIAL_RUNTIME_DECISION__
 bool console_serial_enabled(void);
 #else
-static inline bool console_serial_enabled(void) { return false; }
+static inline bool console_serial_enabled(void)
+{
+	return CONFIG(CONSOLE_SERIAL) || CONFIG(CONSOLE_CBMEM_DUMP_TO_UART);
+}
 #endif
 
-#if __CONSOLE_SERIAL_ENABLE__
+#if __CONSOLE_SERIAL_ACTIVE__
 void __uart_init(void);
 void __uart_tx_byte(u8 data);
 void __uart_tx_flush(void);

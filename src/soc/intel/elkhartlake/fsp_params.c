@@ -292,7 +292,6 @@ void platform_fsp_silicon_init_params_cb(FSPS_UPD *supd)
 		params->PchLockDownBiosLock = 0;
 		params->PchLockDownBiosInterface = 0;
 		params->PchWriteProtectionEnable[0] = 0;
-		params->PchUnlockGpioPads = 1;
 		params->RtcMemoryLock = 0;
 		params->SkipPamLock = 1;
 	} else {
@@ -300,10 +299,11 @@ void platform_fsp_silicon_init_params_cb(FSPS_UPD *supd)
 		params->PchLockDownBiosLock = 1;
 		params->PchLockDownBiosInterface = 1;
 		params->PchWriteProtectionEnable[0] = 1;
-		params->PchUnlockGpioPads = 0;
 		params->RtcMemoryLock = 1;
 		params->SkipPamLock = 0;
 	}
+	/* Debug option. Leave it off so a pad lock survives FSP-S. */
+	params->PchUnlockGpioPads = 0;
 
 	/* Disable PAVP */
 	params->PavpEnable = 0;
@@ -311,7 +311,7 @@ void platform_fsp_silicon_init_params_cb(FSPS_UPD *supd)
 	/* Legacy 8254 timer support */
 	bool use_8254 = get_uint_option("legacy_8254_timer", CONFIG(USE_LEGACY_8254_TIMER));
 	params->Enable8254ClockGating = !use_8254;
-	params->Enable8254ClockGatingOnS3 = 1;
+	params->Enable8254ClockGatingOnS3 = !use_8254;
 
 	/*
 	 * Legacy PM ACPI Timer (and TCO Timer)

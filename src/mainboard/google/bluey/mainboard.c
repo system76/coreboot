@@ -7,6 +7,7 @@
 #include <commonlib/bsd/cbmem_id.h>
 #include <commonlib/coreboot_tables.h>
 #include <console/console.h>
+#include <console/uart.h>
 #include <delay.h>
 #include <device/device.h>
 #include <device/i2c_simple.h>
@@ -52,18 +53,6 @@ void mainboard_usb_typec_configure(uint8_t port_num, bool inverse_polarity)
 	uint8_t bus = port_num ? C1_RETIMER_I2C_BUS : C0_RETIMER_I2C_BUS;
 	uint8_t mode_value = inverse_polarity ? USB3_MODE_FLIP_VAL : USB3_MODE_NORMAL_VAL;
 	i2c_writeb(bus, PS8820_SLAVE_ADDR, PS8820_USB_PORT_CONN_STATUS_REG, mode_value);
-}
-
-static bool is_low_power_boot_with_charger(void)
-{
-	bool ret = false;
-	enum boot_mode_t boot_mode = get_boot_mode();
-	if ((boot_mode == LB_BOOT_MODE_LOW_BATTERY_CHARGING) ||
-	    (boot_mode == LB_BOOT_MODE_OFFMODE_CHARGING) ||
-	    (boot_mode == LB_BOOT_MODE_RTC_WAKE))
-		ret = true;
-
-	return ret;
 }
 
 static void enable_usb_camera(void)
@@ -124,6 +113,19 @@ __weak bool mainboard_needs_pcie_init(void)
 	return true;
 }
 
+static bool mainboard_needs_ufs_init(void)
+{
+	/* Skip UFS initialization if boot mode is "low-battery" or "off-mode charging"*/
+	if (is_low_power_boot_with_charger())
+		return false;
+
+	if (CONFIG(EC_GOOGLE_CHROMEEC_FW_CONFIG_FROM_UFSC)) {
+		return !(fw_config_probe(FW_CONFIG(STORAGE_TYPE, STORAGE_TYPE_NVME)));
+	}
+
+	return (CONFIG(MAINBOARD_HAS_UFS));
+}
+
 #if CONFIG(PLATFORM_HAS_OFF_MODE_CHARGING_INDICATOR)
 bool platform_is_off_mode_charging_active(void)
 {
@@ -150,25 +152,6 @@ static void trigger_critical_battery_shutdown(void)
 	google_chromeec_ap_poweroff();
 }
 
-static bool board_support_dead_battery_charging(void)
-{
-	uint32_t capacity;
-
-	if (!CONFIG(EC_GOOGLE_CHROMEEC))
-		return false;
-
-	if (google_chromeec_read_batt_remaining_capacity(&capacity) < 0) {
-		printk(BIOS_WARNING, "Failed to get battery capacity; defaulting to slow charging\n");
-		return true;
-	}
-
-	/*
-	 * If the remaining battery capacity is less than or equal to the
-	 * threshold, set dead battery charging mode.
-	 */
-	return capacity <= DEAD_BATT_CHG_THRESHOLD_MAH;
-}
-
 /*
  * Handle charging and UI states for low-power or off-mode boot scenarios.
  * This function handles the transitions needed when the device is powered
@@ -179,8 +162,8 @@ static void handle_low_power_charging_boot(enum boot_mode_t boot_mode)
 	if (!pll_init_and_set(apss_ncc0, L_VAL_710P4MHz))
 		printk(BIOS_DEBUG, "CPU Frequency set to 710MHz\n");
 
-	if (board_support_dead_battery_charging())
-		configure_dead_battery_boot();
+	if (is_pd_sync_sdam_data_valid())
+		configure_avoid_pd_reset();
 
 	display_stop();
 
@@ -199,6 +182,12 @@ static void handle_low_power_charging_boot(enum boot_mode_t boot_mode)
 	 */
 	if (CONFIG(EC_GOOGLE_CHROMEEC_LED_CONTROL))
 		google_chromeec_lightbar_off();
+
+	if (boot_mode == LB_BOOT_MODE_OFFMODE_CHARGING && platform_get_charging_status()) {
+		printk(BIOS_INFO,
+		       "Battery fully charged in off-mode; skipping ADSP load and powering off.\n");
+		chromeec_finalize_and_poweroff(false);
+	}
 
 	enable_fast_battery_charging();
 
@@ -262,12 +251,15 @@ static void load_qc_se_firmware_late(void)
 	 * Load console UART QUP firmware.
 	 * This is required even if coreboot's serial output is disabled.
 	 */
-	if (!CONFIG(CONSOLE_SERIAL))
+	if (!console_serial_enabled())
 		qupv3_se_fw_load_and_init(QUPV3_2_SE5, SE_PROTOCOL_UART, FIFO);
 
 	qupv3_se_fw_load_and_init(QUPV3_1_SE0, SE_PROTOCOL_I2C, MIXED); /* Touch I2C */
 	qupv3_se_fw_load_and_init(QUPV3_1_SE6, SE_PROTOCOL_UART, FIFO); /* BT UART */
 	qupv3_se_fw_load_and_init(QUPV3_0_SE0, SE_PROTOCOL_I2C, MIXED); /* Trackpad I2C */
+
+	if (CONFIG(MAINBOARD_HAS_LCD_VOLTAGE_VIA_I2C))
+		qupv3_se_fw_load_and_init(QUPV3_1_SE1, SE_PROTOCOL_I2C, MIXED); /* Panel voltage chip I2C */
 
 	if (CONFIG(MAINBOARD_HAS_PS8820_RETIMER)) {
 		i2c_init(QUPV3_0_SE3, I2C_SPEED_FAST); /* USB-C0 Re-Timer I2C */
@@ -301,8 +293,10 @@ void mainboard_soc_init(void)
 	if (boot_mode == LB_BOOT_MODE_NORMAL || boot_mode == LB_BOOT_MODE_NO_BATTERY)
 		display_startup();
 
-	if (!mainboard_needs_pcie_init())
+	if (mainboard_needs_ufs_init())
 		ufs_rpmh_init();
+	else
+		ufs_rpmh_disable();
 
 	/* Enable touchpad power */
 	if (CONFIG_MAINBOARD_GPIO_PIN_FOR_TOUCHPAD_POWER)
@@ -317,6 +311,19 @@ void mainboard_soc_init(void)
 
 	/* Setup USB related late config */
 	setup_usb_late();
+}
+
+bool platform_get_charging_status(void)
+{
+	if (!CONFIG(EC_GOOGLE_CHROMEEC))
+		return false;
+
+	struct ec_response_battery_get_misc_info misc_info;
+
+	if (google_chromeec_get_battery_misc_info(&misc_info) != 0)
+		return false;
+
+	return !!(misc_info.battery_status & STATUS_FULLY_CHARGED);
 }
 
 static void mainboard_enable(struct device *dev)

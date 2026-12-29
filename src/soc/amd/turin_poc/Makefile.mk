@@ -13,11 +13,16 @@ smm-y		+= lpc.c
 bootblock-y	+= early_fch.c
 
 ramstage-y	+= acpi.c
+ramstage-y	+= numa.c
 ramstage-y	+= chip.c
 ramstage-y	+= cpu.c
 ramstage-y	+= domain.c
+ramstage-y	+= fabric.c
+ramstage-y	+= ivrs.c
 ramstage-y	+= fch.c
+ramstage-y	+= root_acpi.c
 ramstage-y	+= root_complex.c
+ramstage-y	+= socket_gpio.c
 ramstage-y	+= mca.c
 
 smm-y		+= root_complex.c
@@ -71,7 +76,7 @@ SPL_TABLE_FILE=$(CONFIG_SPL_TABLE_FILE)
 #
 
 # type = 0x60
-PSP_APCB_FILES=$(APCB_SOURCES) $(APCB1_SOURCES) $(APCB_SOURCES_RECOVERY) $(APCB_SOURCES_RECOVERY1) $(APCB_SOURCES_RECOVERY2)
+PSP_APCB_FILES=$(APCB_SOURCES) $(APCB_SOURCES1) $(APCB_SOURCES_RECOVERY) $(APCB_SOURCES_RECOVERY1) $(APCB_SOURCES_RECOVERY2) $(APCB_SOURCES_68)
 
 # type = 0x61
 PSP_APOB_BASE=$(CONFIG_PSP_APOB_DRAM_ADDRESS)
@@ -138,8 +143,8 @@ OPT_BIOS_AMDCOMPRESS=$(if $(CONFIG_CBFS_VERIFICATION), --elfcopy, --compress)
 OPT_BIOS_FWCOMPRESS=$(if $(CONFIG_CBFS_VERIFICATION), --bios-bin-uncomp)
 
 # Place the ucode files in order, Turin Classic first, then Turin Dense
-microcode_bins=$(wildcard ${FIRMWARE_LOCATION}/*U?odePatch_BRH_*.bin)
-microcode_bins+=$(wildcard ${FIRMWARE_LOCATION}/*U?odePatch_BRHD_*.bin)
+microcode_bins=$(wildcard ${FIRMWARE_LOCATION}/Typex66_*_BRH_*.bin)
+microcode_bins+=$(wildcard ${FIRMWARE_LOCATION}/Typex66_*_BRHD_*.bin)
 
 OPT_UCODE_FILES=$(foreach i, $(shell seq $(words $(microcode_bins))), \
 	$(call add_opt_prefix, $(word $(i), $(microcode_bins)), \
@@ -178,6 +183,8 @@ $(obj)/amdfw.rom:	$(call strip_quotes, $(PSP_BIOSBIN_FILE)) \
 			$(DEP_FILES) \
 			$(UCODE_FILES) \
 			$(AMDFWTOOL) \
+			$(call strip_quotes, $(CONFIG_AMDFW_CONFIG_FILE)) \
+			$(call strip_quotes, $(CONFIG_PSP_EARLY_VGA_IMAGE)) \
 			$(obj)/fmap_config.h \
 			$(objcbfs)/bootblock_fixed_data.elf # this target also creates the .map file
 	$(if $(PSP_APCB_FILES), ,$(error APCB_SOURCES is not set))
@@ -203,6 +210,8 @@ $(PSP_BIOSBIN_FILE): $(PSP_ELF_FILE) $(AMDCOMPRESS)
 
 else
 # Set FIRMWARE_LOCATION to get the microcode files
-FIRMWARE_LOCATION=3rdparty/amd_firmwares/Firmwares/Turin
+ifeq ($(CONFIG_USE_AMD_BLOBS),y)
+FIRMWARE_LOCATION=3rdparty/amd_blobs/turin/PSP
+endif
 endif # ifneq ($(call strip_quotes, $(CONFIG_AMDFW_CONFIG_FILE)),)
 endif

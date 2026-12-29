@@ -3,18 +3,22 @@
 #include <acpi/acpi.h>
 #include <acpi/acpigen.h>
 #include <acpi/acpi_device.h>
+#include <amdblocks/acpi.h>
 #include <amdblocks/ioapic.h>
 #include <amdblocks/smn.h>
 #include <amdblocks/root_complex.h>
 #include <arch/ioapic.h>
 #include <device/device.h>
 #include <device/pci.h>
+#include <soc/fabric.h>
 #include <types.h>
 
 #define IOHC_MPDMA_MMIO_IDX	0x20000300
 
 #define MPDMA_C2PMSG_0_OFFSET	0x10900
 
+#if ENV_SMM
+/* SMM accesses the primary-socket PSP without using ramstage's openSIL data. */
 /*
  * The order of IOHCs here is not random. They are sorted so that:
  * 1. The First IOHC is the one with primary FCH. We want the LPC/SMBUS
@@ -22,7 +26,7 @@
  * 2. The rest of IOHCs are listed in an order so that ECAM MMIO region is one
  *    continuous block for all domains.
  *
- * AGESA/OpenSIL sets up the PCI configuration decoding ranges in line with
+ * openSIL sets up the PCI configuration decoding ranges in line with
  * this.
  */
 static const struct domain_iohc_info iohc_info[] = {
@@ -32,7 +36,7 @@ static const struct domain_iohc_info iohc_info[] = {
 	},
 	[1] = {
 		.fabric_id = 0x25,
-		.misc_smn_base = SMN_IOHC_MISC_BASE_1D61,
+		.misc_smn_base = SMN_IOHC_MISC_BASE_1D71,
 	},
 	[2] = {
 		.fabric_id = 0x26,
@@ -40,7 +44,7 @@ static const struct domain_iohc_info iohc_info[] = {
 	},
 	[3] = {
 		.fabric_id = 0x27,
-		.misc_smn_base = SMN_IOHC_MISC_BASE_1D51,
+		.misc_smn_base = SMN_IOHC_MISC_BASE_1D61,
 	},
 	[4] = {
 		.fabric_id = 0x23,
@@ -52,7 +56,7 @@ static const struct domain_iohc_info iohc_info[] = {
 	},
 	[6] = {
 		.fabric_id = 0x21,
-		.misc_smn_base = SMN_IOHC_MISC_BASE_1D71,
+		.misc_smn_base = SMN_IOHC_MISC_BASE_1D51,
 	},
 	[7] = {
 		.fabric_id = 0x20,
@@ -65,6 +69,7 @@ const struct domain_iohc_info *get_iohc_info(size_t *count)
 	*count = ARRAY_SIZE(iohc_info);
 	return iohc_info;
 }
+#endif
 
 static const struct non_pci_mmio_reg non_pci_mmio[] = {
 	{ 0x2d8, 0xfffffff00000ull,   1 * MiB, NON_PCI_RES_IDX_AUTO },
@@ -168,7 +173,12 @@ static void acpigen_write_mpdma_device(const struct device *dev)
 
 static void gnb_fill_ssdt(const struct device *dev)
 {
-	const char *acpi_scope = acpi_device_path(dev_get_domain(dev));
+	const struct device *domain = dev_get_domain(dev);
+	if (!domain || !domain->enabled || !turin_get_root_bridge(dev_get_domain_id(domain)))
+		return;
+	const char *acpi_scope = acpi_device_path(domain);
+	if (!acpi_scope)
+		return;
 
 	acpigen_write_scope(acpi_scope);
 

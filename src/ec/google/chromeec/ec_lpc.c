@@ -273,7 +273,7 @@ static int google_chromeec_command_v3(struct chromeec_command *cec_command)
 	if (cec_command->cmd_code) {
 		printk(BIOS_SPEW, "EC returned error result code %d\n",
 			cec_command->cmd_code);
-		return -i;
+		return -1;
 	}
 
 	/* Read back response header and start checksum */
@@ -307,6 +307,14 @@ static int google_chromeec_command_v3(struct chromeec_command *cec_command)
 	/* Verify checksum */
 	if (csum) {
 		printk(BIOS_ERR, "EC response has invalid checksum\n");
+		return -1;
+	}
+
+	cec_command->cmd_code = rs.result;
+	cec_command->cmd_size_out = rs.data_len;
+	if (rs.result) {
+		printk(BIOS_SPEW, "EC returned error result code %d\n",
+		       rs.result);
 		return -1;
 	}
 
@@ -394,6 +402,15 @@ uint8_t google_chromeec_get_switches(void)
 	return read_byte_indexed_io(EC_MEMMAP_SWITCHES);
 #else
 	return read_byte(EC_LPC_ADDR_MEMMAP + EC_MEMMAP_SWITCHES);
+#endif
+}
+
+uint8_t google_chromeec_get_switches_version(void)
+{
+#if CONFIG(EC_GOOGLE_CHROMEEC_MEMMAP_INDEXED_IO)
+	return read_byte_indexed_io(EC_MEMMAP_SWITCHES_VERSION);
+#else
+	return read_byte(EC_LPC_ADDR_MEMMAP + EC_MEMMAP_SWITCHES_VERSION);
 #endif
 }
 

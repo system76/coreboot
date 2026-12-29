@@ -420,7 +420,7 @@ static void configure_adjustable_base(const struct device *dev,
 	if (!(res->flags & IORESOURCE_PCI64) && max_requested_bits > 32) {
 		printk(BIOS_ERR, "Resizable BAR requested"
 		       " above 32 bits, but PCI function reported a"
-		       " 32-bit BAR.");
+		       " 32-bit BAR.\n");
 		return;
 	}
 
@@ -861,7 +861,6 @@ struct device_operations default_pci_ops_dev = {
 	.set_resources    = pci_dev_set_resources,
 	.enable_resources = pci_dev_enable_resources,
 #if CONFIG(HAVE_ACPI_TABLES)
-	.write_acpi_tables = pci_rom_write_acpi_tables,
 	.acpi_fill_ssdt    = pci_rom_ssdt,
 #endif
 	.init             = pci_dev_init,
@@ -1495,11 +1494,11 @@ static void pci_bridge_route(struct bus *link, scan_state state)
 	}
 
 	if (link->secondary > link->max_subordinate)
-		die("%s: No more busses available!\n", __func__);
+		die("%s: No more buses available!\n", __func__);
 
 	/* This ought to only happen with hotplug buses.  */
 	if (link->subordinate > link->max_subordinate) {
-		printk(BIOS_WARNING, "%s: Limiting subordinate busses\n", __func__);
+		printk(BIOS_WARNING, "%s: Limiting subordinate buses\n", __func__);
 		link->subordinate = link->max_subordinate;
 	}
 

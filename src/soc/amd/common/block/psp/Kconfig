@@ -28,6 +28,23 @@ config SOC_AMD_COMMON_BLOCK_PSP_GEN2_EARLY_ACCESS
 	  Allow PSP mailbox access in bootblock and romstage using the SMN
 	  access method to the mailbox registers.
 
+config SOC_AMD_COMMON_BLOCK_PSP_SMM_LOCK
+	bool
+	depends on SOC_AMD_COMMON_BLOCK_PSP_GEN2 && HAVE_SMI_HANDLER
+	help
+	  Notify the PSP after CPU SMM configuration is locked, before sending
+	  BOOT_DONE. Log a failed request and skip BOOT_DONE. Keep the request
+	  buffer in reserved ramstage memory if completion times out.
+
+config SOC_AMD_COMMON_BLOCK_PSP_DF_LOCK
+	bool
+	depends on SOC_AMD_COMMON_BLOCK_PSP_GEN2
+	help
+	  Notify the PSP that Data Fabric configuration is complete before
+	  SMM_LOCK and BOOT_DONE. Log a failed request and skip later notifications.
+	  Keep the request buffer in reserved ramstage memory if completion
+	  times out.
+
 config PSP_AB_RECOVERY
 	bool "Use A/B Recovery scheme"
 	depends on !VBOOT && !CHROMEOS
@@ -51,6 +68,10 @@ config SOC_AMD_PSP_SELECTABLE_SMU_FW
 config SOC_AMD_COMMON_BLOCK_PSP_RPMC
 	bool
 	depends on SOC_AMD_COMMON_BLOCK_PSP_GEN2
+	# The PSP needs to increment the RPMC counter inside the SPI flash.
+	# It needs to access the SPI flash, either directly when ROM Armor
+	# is used, or via PSP SMI when ROM Armor is not used.
+	depends on SOC_AMD_COMMON_BLOCK_PSP_SMI || SOC_AMD_COMMON_BLOCK_PSP_ROM_ARMOR3
 	select SPI_FLASH_RPMC
 	help
 	  Select this option in the SoC's Kconfig to include the support for

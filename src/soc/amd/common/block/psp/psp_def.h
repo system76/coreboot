@@ -28,6 +28,7 @@
 #define MBOX_BIOS_CMD_NOP			0x09
 #define MBOX_BIOS_CMD_HSTI_QUERY		0x14
 #define  HSTI_STATE_ROM_ARMOR_ENFORCED		BIT(11)
+#define MBOX_BIOS_CMD_LOCK_DF_REG		0x1b
 #define MBOX_BIOS_CMD_PSB_AUTO_FUSING		0x21
 #define MBOX_BIOS_CMD_SET_BOOTPARTITION		0x26
 #define MBOX_BIOS_CMD_GET_BOOTPARTITION		0x36
@@ -38,6 +39,7 @@
 #define MBOX_BIOS_CMD_ARMOR_ENTER_SMM_MODE	0x50
 #define MBOX_BIOS_CMD_ARMOR_SPI_TRANSACTION	0x51
 #define MBOX_BIOS_CMD_I2C_TPM_ARBITRATION	0x64
+#define MBOX_BIOS_CMD_SMM_LOCK			0x6c
 #define MBOX_BIOS_CMD_ABORT			0xfe
 
 /* x86 to PSP commands, v1-only */
@@ -220,7 +222,7 @@ void psp_print_cmd_status(int cmd_status, struct mbox_buffer_header *header);
 /* This command needs to be implemented by the generation specific code. */
 int send_psp_command(uint32_t command, void *buffer);
 
-enum cb_err psp_get_ftpm_capabilties(uint32_t *capabilities);
+enum cb_err psp_get_ftpm_capabilities(uint32_t *capabilities);
 enum cb_err psp_get_psp_capabilities(uint32_t *capabilities);
 enum cb_err psp_get_hsti_state(uint32_t *state);
 enum cb_err soc_read_c2p38(uint32_t *msg_38_value);

@@ -6,6 +6,7 @@
 #include <device/mmio.h>
 #include <device/pci.h>
 #include <device/pci_ids.h>
+#include <device/pci_rom.h>
 #include <drivers/intel/gma/i915.h>
 #include <drivers/intel/gma/libgfxinit.h>
 #include <drivers/intel/gma/opregion.h>
@@ -196,6 +197,10 @@ static void gma_generate_ssdt(const struct device *device)
 {
 	const struct i915_gpu_controller_info *gfx = intel_igd_get_controller_info(device);
 
+	/* The IGD has no on-device option ROM; only expose a VBIOS shipped in CBFS. */
+	if (CONFIG(VGA_BIOS))
+		pci_rom_ssdt(device);
+
 	if (gfx)
 		drivers_intel_gma_displays_ssdt_generate(gfx);
 }
@@ -209,7 +214,7 @@ static int is_graphics_disabled(struct device *dev)
 	return 0;
 }
 
-static uintptr_t graphics_get_bar(struct device *dev, unsigned long index)
+static uint64_t graphics_get_bar(struct device *dev, unsigned long index)
 {
 	struct resource *gm_res;
 
@@ -220,9 +225,9 @@ static uintptr_t graphics_get_bar(struct device *dev, unsigned long index)
 	return gm_res->base;
 }
 
-uintptr_t graphics_get_framebuffer_address(void)
+uint64_t graphics_get_framebuffer_address(void)
 {
-	uintptr_t memory_base;
+	uint64_t memory_base;
 	struct device *dev = pcidev_path_on_root(SA_DEVFN_IGD);
 
 	if (is_graphics_disabled(dev))
@@ -280,6 +285,16 @@ void graphics_gtt_rmw(unsigned long reg, uint32_t andmask, uint32_t ormask)
 static void graphics_dev_read_resources(struct device *dev)
 {
 	pci_dev_read_resources(dev);
+
+	/*
+	 * BAR2 (GMADR) is the framebuffer aperture. Request write-combining
+	 * for it explicitly so that it also gets a WC MTRR when the resource
+	 * allocator places it above 4GiB, which is what matters for payload
+	 * graphics performance.
+	 */
+	struct resource *res_bar2 = find_resource(dev, PCI_BASE_ADDRESS_2);
+	if (res_bar2 && res_bar2->size)
+		res_bar2->flags |= IORESOURCE_WRCOMB;
 
 	if (CONFIG(SOC_INTEL_GFX_NON_PREFETCHABLE_MMIO)) {
 		struct resource *res_bar0 = find_resource(dev, PCI_BASE_ADDRESS_0);
@@ -376,6 +391,10 @@ static const unsigned short pci_device_ids[] = {
 	PCI_DID_INTEL_PTL_H_GT2_5,
 	PCI_DID_INTEL_PTL_H_GT2_6,
 	PCI_DID_INTEL_PTL_H_GT2_7,
+	PCI_DID_INTEL_PTL_H_GT2_8,
+	PCI_DID_INTEL_PTL_H_GT2_9,
+	PCI_DID_INTEL_PTL_H_GT2_10,
+	PCI_DID_INTEL_PTL_H_GT2_11,
 	PCI_DID_INTEL_LNL_M_GT2,
 	PCI_DID_INTEL_RPL_U_GT1,
 	PCI_DID_INTEL_RPL_U_GT2,
@@ -441,6 +460,11 @@ static const unsigned short pci_device_ids[] = {
 	PCI_DID_INTEL_CML_GT2_S_P0,
 	PCI_DID_INTEL_CML_GT2_H_R0,
 	PCI_DID_INTEL_CML_GT2_H_R1,
+	PCI_DID_INTEL_RKL_GT1_S_1,
+	PCI_DID_INTEL_RKL_GT1_S_2,
+	PCI_DID_INTEL_RKL_GT1_S_3,
+	PCI_DID_INTEL_RKL_GT1_S_4,
+	PCI_DID_INTEL_RKL_GT1_S_5,
 	PCI_DID_INTEL_TGL_GT0,
 	PCI_DID_INTEL_TGL_GT1_H_32,
 	PCI_DID_INTEL_TGL_GT1_H_32_1,

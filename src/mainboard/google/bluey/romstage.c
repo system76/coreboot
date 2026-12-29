@@ -42,6 +42,7 @@ static int32_t battery_cfet_status = 1; /* Active C-FET */
 static int32_t battery_dfet_status = 1; /* Active D-FET */
 static bool battery_needs_recovery = false;
 static bool battery_is_cutoff = false;
+static bool battery_is_full_charged;
 static bool chipset_dload_mode_active = false; /* Mode for crashlog */
 static bool below_trickle_battery_voltage = false;
 
@@ -107,6 +108,9 @@ static bool is_pd_sync_required(void)
 	if (!(ec_events & EC_HOST_EVENT_MASK(EC_HOST_EVENT_AC_CONNECTED)))
 		return false;
 
+	if (battery_is_full_charged && !(ec_events & manual_pwron_event_mask))
+		return false;
+
 	if (!(ec_events & manual_pwron_event_mask) || battery_below_threshold ||
 			!battery_present || !battery_cfet_status)
 		return true;
@@ -168,17 +172,25 @@ static void platform_init_lightbar(void)
 	google_chromeec_lightbar_on();
 }
 
-static void edp_configure_gpios(void)
+static void display_configure_gpios(void)
 {
 	/* Ensure enabling power for Touchscreen if available */
 	if (CONFIG_MAINBOARD_GPIO_PIN_FOR_TOUCHSCREEN_POWER)
 		gpio_output(GPIO_TS_POWER_EN, 1);
 
+	/* Keep I2C-configured LCD bias disabled until ramstage initializes it */
+	if (CONFIG_MAINBOARD_GPIO_PIN_FOR_PANEL_BIAS)
+		gpio_output(GPIO_PANEL_BIAS_EN, 0);
+
 	/* Panel power on GPIO enable */
 	gpio_output(GPIO_PANEL_POWER_ON, 1);
 
+	if (CONFIG_MAINBOARD_GPIO_PIN_FOR_PANEL_AUX_POWER)
+		gpio_output(GPIO_PANEL_AUX_POWER_ON, 1);
+
 	/* Panel HPD GPIO enable */
-	gpio_input(GPIO_PANEL_HPD);
+	if (!CONFIG(MAINBOARD_HAS_MIPI_DSI))
+		gpio_input(GPIO_PANEL_HPD);
 }
 
 /*
@@ -234,6 +246,7 @@ static void update_battery_status(void)
 	if (battery_present && (google_chromeec_get_battery_misc_info(&misc_info) == 0)) {
 		battery_cfet_status = misc_info.cfet_status;
 		battery_dfet_status = misc_info.dfet_status;
+		battery_is_full_charged = misc_info.battery_status & STATUS_FULLY_CHARGED;
 		misc_info_valid = true;
 	} else {
 		printk(BIOS_WARNING, "Failed to get battery FET status from EC\n");
@@ -287,7 +300,7 @@ static void mainboard_setup_peripherals_early(void)
 	if (mainboard_needs_pcie_init())
 		gcom_pcie_power_on_ep();
 
-	edp_configure_gpios();
+	display_configure_gpios();
 
 	/* This GPIO has external pullup hence disable default PD */
 	gpio_input(GPIO_LID_OPEN_S3);
@@ -489,6 +502,13 @@ void platform_romstage_main(void)
 	/* Underlying PMIC registers are accessible only at this point */
 	boot_mode = init_boot_mode();
 
+	if (boot_mode != LB_BOOT_MODE_NORMAL) {
+		if (!is_pd_sync_sdam_data_valid())
+			restore_pd_sync_sdam_data();
+		else
+			save_pd_sync_sdam_data();
+	}
+
 	/* Recovery from battery shipping mode */
 	if (battery_needs_recovery || battery_is_cutoff || below_trickle_battery_voltage)
 		handle_battery_shipping_recovery(battery_needs_recovery, below_trickle_battery_voltage);
@@ -516,6 +536,27 @@ void platform_romstage_main(void)
 	}
 
 	check_first_boot_and_reset(boot_mode);
+
+	if (CONFIG(EC_GOOGLE_CHROMEEC)) {
+		uint32_t batt_pct;
+
+		if (platform_get_battery_soc_information(&batt_pct)) {
+			printk(BIOS_INFO, "Battery state-of-charge %u%%\n", batt_pct);
+
+			/*
+			 * Avoid booting deeper if battery is full and device
+			 * is waking due to an RTC wake. The charging applet
+			 * would call chromeec_finalize_and_poweroff() anyway.
+			 */
+			if (boot_mode == LB_BOOT_MODE_RTC_WAKE && battery_is_full_charged) {
+				printk(BIOS_INFO,
+				       "Battery full on RTC wake; powering off early.\n");
+				chromeec_finalize_and_poweroff(false);
+			}
+		} else {
+			printk(BIOS_WARNING, "Failed to get battery level\n");
+		}
+	}
 }
 
 void platform_romstage_postram(void)

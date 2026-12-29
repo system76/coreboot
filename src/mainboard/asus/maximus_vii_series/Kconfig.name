@@ -1,0 +1,13 @@
+## SPDX-License-Identifier: GPL-2.0-only
+
+config BOARD_ASUS_MAXIMUS_VII_GENE
+	bool "Maximus VII GENE"
+
+config BOARD_ASUS_MAXIMUS_VII_HERO
+	bool "Maximus VII HERO"
+
+config BOARD_ASUS_MAXIMUS_VII_IMPACT
+	bool "Maximus VII IMPACT"
+
+config BOARD_ASUS_MAXIMUS_VII_RANGER
+	bool "Maximus VII RANGER"

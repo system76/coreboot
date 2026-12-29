@@ -56,6 +56,7 @@ struct device_operations {
 	unsigned long (*write_acpi_tables)(const struct device *dev,
 		unsigned long start, struct acpi_rsdp *rsdp);
 	void (*acpi_fill_ssdt)(const struct device *dev);
+	/* Returns the ACPI name, relative to the parent unless it starts with '\' */
 	const char *(*acpi_name)(const struct device *dev);
 	/* Returns the optional _HID (Hardware ID) */
 	const char *(*acpi_hid)(const struct device *dev);
@@ -233,8 +234,7 @@ DEVTREE_CONST struct device *dev_find_path(
 		enum device_path_type path_type);
 struct device *dev_find_lapic(unsigned int apic_id);
 int dev_count_cpu(void);
-struct device *add_cpu_device(struct bus *cpu_bus, unsigned int apic_id,
-				int enabled);
+struct device *add_cpu_device(struct bus *cpu_bus, unsigned int apic_id);
 void mp_init_cpus(DEVTREE_CONST struct bus *cpu_bus);
 static inline void mp_cpu_bus_init(struct device *dev)
 {
@@ -353,6 +353,13 @@ const struct resource *reserved_ram_from_to(struct device *dev, unsigned long in
 }
 
 static inline
+const struct resource *preset_mmio_range(struct device *dev, unsigned long index,
+					 uint64_t base, uint64_t size)
+{
+	return fixed_mem_range_flags(dev, index, base, size, IORESOURCE_STORED);
+}
+
+static inline
 const struct resource *mmio_range(struct device *dev, unsigned long index, uint64_t base,
 				       uint64_t size)
 {
@@ -366,6 +373,14 @@ const struct resource *mmio_from_to(struct device *dev, unsigned long index, uin
 	if (end <= base)
 		return NULL;
 	return mmio_range(dev, index, base, end - base);
+}
+
+static inline
+const struct resource *subtractive_mmio_range(struct device *dev, unsigned long index,
+					      uint64_t base, uint64_t size)
+{
+	return fixed_mem_range_flags(dev, IOINDEX_SUBTRACTIVE(index, 0), base, size,
+				     IORESOURCE_SUBTRACTIVE | IORESOURCE_STORED);
 }
 
 const struct resource *lower_ram_end(struct device *dev, unsigned long index, uint64_t end);
@@ -395,10 +410,25 @@ const struct resource *fixed_io_from_to_flags(struct device *dev, unsigned long 
 }
 
 static inline
+const struct resource *preset_io_range(struct device *dev, unsigned long index,
+				       uint16_t base, uint16_t size)
+{
+	return fixed_io_range_flags(dev, index, base, size, IORESOURCE_STORED);
+}
+
+static inline
 const struct resource *fixed_io_range_reserved(struct device *dev, unsigned long index,
 				      uint16_t base, uint16_t size)
 {
-	return fixed_io_range_flags(dev, index, base, size, IORESOURCE_RESERVE);
+	return fixed_io_range_flags(dev, index, base, size, IORESOURCE_RESERVE | IORESOURCE_STORED);
+}
+
+static inline
+const struct resource *subtractive_io_range(struct device *dev, unsigned long index,
+					    uint16_t base, uint16_t size)
+{
+	return fixed_io_range_flags(dev, IOINDEX_SUBTRACTIVE(index, 0), base, size,
+				    IORESOURCE_SUBTRACTIVE | IORESOURCE_STORED);
 }
 
 static inline

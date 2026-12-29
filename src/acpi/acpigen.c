@@ -123,14 +123,64 @@ void acpigen_emit_dword(unsigned int data)
 	acpigen_emit_byte((data >> 24) & 0xff);
 }
 
-char *acpigen_write_package(int nr_el)
+struct acpigen_package acpigen_write_package(uint32_t nr_el)
 {
-	char *p;
-	acpigen_emit_byte(PACKAGE_OP);
+	struct acpigen_package package;
+
+	package.op = (uint8_t *)acpigen_get_current();
+	acpigen_emit_byte(nr_el > UINT8_MAX ? VARIABLE_PACKAGE_OP : PACKAGE_OP);
 	acpigen_write_len_f();
-	p = acpigen_get_current();
-	acpigen_emit_byte(nr_el);
-	return p;
+	if (nr_el <= UINT8_MAX) {
+		package.width = 1;
+	} else if (nr_el <= UINT16_MAX) {
+		acpigen_emit_byte(WORD_PREFIX);
+		package.width = 2;
+	} else {
+		acpigen_emit_byte(DWORD_PREFIX);
+		package.width = 4;
+	}
+	for (unsigned int i = 0; i < package.width; i++)
+		acpigen_emit_byte(nr_el >> (8 * i));
+	return package;
+}
+
+static uint8_t *acpigen_package_get_count_location(const struct acpigen_package *package)
+{
+	assert(ltop > 0 && len_stack[ltop - 1] == (char *)package->op + 1);
+	assert(package->width == 1 || package->width == 2 || package->width == 4);
+	return package->op + 1 + ACPIGEN_RSVD_PKGLEN_BYTES +
+		(package->width != 1);
+}
+
+static void acpigen_package_set_count(struct acpigen_package *package, uint32_t count)
+{
+	uint8_t *p = acpigen_package_get_count_location(package);
+	unsigned int width = count <= UINT8_MAX ? 1 : count <= UINT16_MAX ? 2 : 4;
+
+	if (width > package->width) {
+		uint8_t *payload = p + package->width;
+		unsigned int growth = width - package->width + (package->width == 1);
+
+		memmove(payload + growth, payload, acpigen_get_current() - (char *)payload);
+		acpigen_set_current(acpigen_get_current() + growth);
+		*package->op = VARIABLE_PACKAGE_OP;
+		p = package->op + 1 + ACPIGEN_RSVD_PKGLEN_BYTES;
+		*p++ = width == 2 ? WORD_PREFIX : DWORD_PREFIX;
+		package->width = width;
+	}
+	for (unsigned int i = 0; i < package->width; i++)
+		p[i] = count >> (8 * i);
+}
+
+void acpigen_package_add_count(struct acpigen_package *package, uint32_t increment)
+{
+	const uint8_t *p = acpigen_package_get_count_location(package);
+	uint32_t count = 0;
+
+	for (unsigned int i = 0; i < package->width; i++)
+		count |= (uint32_t)p[i] << (8 * i);
+	assert(increment <= UINT32_MAX - count);
+	acpigen_package_set_count(package, count + increment);
 }
 
 void acpigen_write_byte(unsigned int data)
@@ -459,6 +509,16 @@ void acpigen_write_processor_device(unsigned int cpu_index)
 	acpigen_write_name_integer("_UID", cpu_index);
 }
 
+void acpigen_write_processor_container(const char *name, const unsigned int uid)
+{
+	acpigen_emit_ext_op(DEVICE_OP);
+	acpigen_write_len_f();
+	acpigen_emit_namestring(name);
+	acpigen_write_name_string("_HID", "ACPI0010");
+	acpigen_write_name_string("_CID", "PNP0A05");
+	acpigen_write_name_integer("_UID", uid);
+}
+
 void acpigen_write_processor_package(const char *const name, const unsigned int first_core,
 				     const unsigned int core_count)
 {
@@ -564,14 +624,14 @@ static void acpigen_write_field_offset(uint32_t offset, uint32_t current_bit_pos
 	uint32_t diff_bits;
 
 	if (offset < current_bit_pos) {
-		printk(BIOS_WARNING, "%s: Cannot move offset backward", __func__);
+		printk(BIOS_WARNING, "%s: Cannot move offset backward\n", __func__);
 		return;
 	}
 
 	diff_bits = offset - current_bit_pos;
 	/* Upper limit */
 	if (diff_bits > 0xFFFFFFF) {
-		printk(BIOS_WARNING, "%s: Offset very large to encode", __func__);
+		printk(BIOS_WARNING, "%s: Offset very large to encode\n", __func__);
 		return;
 	}
 
@@ -2085,7 +2145,7 @@ void acpigen_write_CPPC_method(void)
  *
  *	Store (Local1, Local3)
  *
- *	If (LGreater (Local0, 0x10000))
+ *	If (LGreater (Local0, 0xffff))
  *	{
  *		Return(Buffer(Local1){0})
  *	}
@@ -2153,8 +2213,8 @@ void acpigen_write_rom(void *bios, const size_t length)
 	/* Store (Local1, Local3) */
 	acpigen_write_store_ops(LOCAL1_OP, LOCAL3_OP);
 
-	/* If (LGreater (Local0, length)) */
-	acpigen_write_if_lgreater_op_int(LOCAL0_OP, length);
+	/* If (LGreater (Local0, length - 1)) */
+	acpigen_write_if_lgreater_op_int(LOCAL0_OP, length - 1);
 
 	/* Return(Buffer(Local1){0}) */
 	acpigen_emit_byte(RETURN_OP);
@@ -2167,8 +2227,9 @@ void acpigen_write_rom(void *bios, const size_t length)
 	/* Pop if */
 	acpigen_pop_len();
 
-	/* If (LGreater (Local0, length - 4096)) */
-	acpigen_write_if_lgreater_op_int(LOCAL0_OP, length - 4096);
+	/* Limit reads that start within the final 4 KiB of the ROM. */
+	if (length > 4096)
+		acpigen_write_if_lgreater_op_int(LOCAL0_OP, length - 4096);
 
 	/* Subtract (length, Local0, Local2) */
 	acpigen_emit_byte(SUBTRACT_OP);
@@ -2182,11 +2243,11 @@ void acpigen_write_rom(void *bios, const size_t length)
 	/* Store (Local2, Local1) */
 	acpigen_write_store_ops(LOCAL2_OP, LOCAL1_OP);
 
-	/* Pop if */
+	/* Pop inner if */
 	acpigen_pop_len();
 
-	/* Pop if */
-	acpigen_pop_len();
+	if (length > 4096)
+		acpigen_pop_len();
 
 	/* Name (ROM1, Buffer (Local3) {0}) */
 	acpigen_write_name("ROM1");

@@ -95,6 +95,7 @@ enum acpi_tables {
 	LPIT,   /* Low Power Idle Table */
 	MADT,   /* Multiple APIC Description Table */
 	MCFG,   /* PCI Express Memory Mapped Configuration */
+	PCCT,   /* Platform Communication Channel Table */
 	PPTT,	/* Processor Properties Topology Table */
 	RSDP,   /* Root System Description Pointer */
 	RSDT,   /* Root System Description Table */
@@ -551,7 +552,6 @@ typedef struct acpi_vfct {
 	u32 VBIOSImageOffset;
 	u32 Lib1ImageOffset;
 	u32 Reserved[4];
-	acpi_vfct_image_hdr_t image_hdr;
 } __packed acpi_vfct_t;
 
 typedef struct acpi_ivrs_info {
@@ -1542,6 +1542,9 @@ unsigned long fw_cfg_acpi_tables(unsigned long start);
 void acpi_allocate_write_tables(void);
 unsigned long acpi_fill_madt(unsigned long current);
 unsigned long acpi_arch_fill_madt(acpi_madt_t *madt, unsigned long current);
+unsigned long acpi_fill_mcfg(acpi_mcfg_t *mcfg, unsigned long current);
+int acpi_create_mcfg_mmconfig(acpi_mcfg_mmconfig_t *mmconfig, u64 base,
+			      u16 seg_nr, u8 start, u8 end);
 
 void acpi_fill_fadt(acpi_fadt_t *fadt);
 void arch_fill_fadt(acpi_fadt_t *fadt);
@@ -1559,6 +1562,20 @@ unsigned long acpi_fill_lpit(unsigned long current);
 u8 acpi_checksum(u8 *table, u32 length);
 
 void acpi_add_table(acpi_rsdp_t *rsdp, void *table);
+
+/**
+ * Fill an ACPI table header with the provided information and
+ * hardcode the OEM ID, OEM table ID, and ASL compiler ID.
+ *
+ * @param header Pointer to the ACPI table header to fill.
+ * @param name   4-character ACPI table signature.
+ * @param table  ACPI table type.
+ * @param size   Size of the ACPI table.
+ *
+ * @return CB_SUCCESS on success, CB_ERR on failure.
+ */
+enum cb_err acpi_fill_header(acpi_header_t *header, const char name[4],
+			     enum acpi_tables table, uint32_t size);
 
 /**
  * @brief Check if writing to ACPI table exceeds the allocated buffer limit.
@@ -1589,6 +1606,15 @@ struct pptt_topology *acpi_get_pptt_topology(void);
 int acpi_create_madt_ioapic_from_hw(acpi_madt_ioapic_t *ioapic, u32 addr);
 
 unsigned long acpi_create_madt_one_lapic(unsigned long current, u32 cpu, u32 apic);
+
+/*
+ * Enumerate enabled x86 CPUs in MADT UID order: thread ID, then ascending APIC ID.
+ * Include only thread IDs handled by the common MADT writer.
+ * Copy at most capacity IDs and return the number copied. Warn and truncate
+ * if the array is full; warn and skip duplicate IDs.
+ * apic_ids must point to a valid array with space for capacity entries.
+ */
+size_t acpi_get_cpu_apic_ids(uint32_t *apic_ids, size_t capacity);
 
 unsigned long acpi_create_madt_lapic_nmis(unsigned long current);
 
@@ -1624,12 +1650,6 @@ int acpi_create_hmat_mpda(acpi_hmat_mpda_t *mpda, u32 initiator, u32 memory);
 void acpi_create_hmat(acpi_hmat_t *hmat,
 		      unsigned long (*acpi_fill_hmat_func)(unsigned long current));
 
-void acpi_create_vfct(const struct device *device,
-		      acpi_vfct_t *vfct,
-		      unsigned long (*acpi_fill_vfct_func)(const struct device *device,
-				acpi_vfct_t *vfct_struct,
-				unsigned long current));
-
 void acpi_create_ipmi(const struct device *device,
 		      struct acpi_spmi *spmi,
 		      const u16 ipmi_revision,
@@ -1651,7 +1671,14 @@ unsigned long acpi_write_hpet(const struct device *device, unsigned long start,
 			      acpi_rsdp_t *rsdp);
 
 void acpi_write_tpm2(acpi_tpm2_t *tpm2, const void *lasa, const u32 tpm2_log_len,
-		     const u64 control_area, const u32 start_method);
+		     const u64 control_area, const u32 start_method,
+		     const uint8_t *method_params);
+
+/*
+ * Fill in the start method specific parameters of the TPM2 table. Implemented
+ * by TPM drivers whose start method has parameters.
+ */
+void acpi_tpm2_fill_start_method_params(uint8_t *params, size_t size);
 
 /* cpu/intel/speedstep/acpi.c */
 void generate_cpu_entries(const struct device *device);
@@ -1776,11 +1803,11 @@ int acpi_get_sleep_type(void);
 /* Read and clear GPE status */
 int acpi_get_gpe(int gpe);
 
-/* Once we enter payload, is SMI handler installed and capable of
+/* Once we enter OS, is SMI handler installed and capable of
    responding to APM_CNT Advanced Power Management Control commands. */
 static inline bool permanent_smi_handler(void)
 {
-	return CONFIG(HAVE_SMI_HANDLER);
+	return CONFIG(HAVE_SMI_HANDLER) && !CONFIG(X86_SMM_DISABLE_BEFORE_OS);
 }
 
 static inline bool acpi_s3_resume_allowed(void)

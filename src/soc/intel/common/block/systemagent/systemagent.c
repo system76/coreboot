@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 
+#include <acpi/acpi.h>
 #include <acpi/acpigen.h>
 #include <cbmem.h>
 #include <console/console.h>
@@ -206,6 +207,12 @@ static void sa_add_dram_resources(struct device *dev, int *resource_count)
 
 	sa_get_mem_map(dev, &sa_map_values[0]);
 
+	printk(BIOS_SPEW, "%s: sa_map_values\n", __func__);
+	for (int i = 0; i < MAX_MAP_ENTRIES; i++) {
+		printk(BIOS_SPEW, "  [%d] %s = 0x%16" PRIx64 "\n",
+			i, sa_memory_map[i].description, sa_map_values[i]);
+	}
+
 	/*
 	 * top_of_ram -> TOLUD: This contains TSEG which needs to be uncacheable
 	 * for proper operation of the smihandler.
@@ -214,6 +221,13 @@ static void sa_add_dram_resources(struct device *dev, int *resource_count)
 
 	/* 4GiB -> TOUUD */
 	upper_ram_end(dev, index++, sa_map_values[SA_TOUUD_REG]);
+
+	if (CONFIG(SA_RESERVE_LOW_IOVA_FOR_EXTERNAL_DMA))
+		/* TOUUD -> limit: reserved so 64-bit MMIO BARs start at the
+		   limit, leaving the range below it free for external DMA
+		   (e.g. NPU) IOVA use */
+		mmio_from_to(dev, index++, sa_map_values[SA_TOUUD_REG],
+			     CONFIG_SA_RESERVE_LOW_IOVA_FOR_EXTERNAL_DMA_LIMIT);
 
 	/*
 	 * Reserve everything between A segment and 1MB:
@@ -324,15 +338,21 @@ void ssdt_set_above_4g_pci(const struct device *dev)
 	uint64_t touud;
 	sa_read_map_entry(pcidev_path_on_root(SA_DEVFN_ROOT), &sa_memory_map[SA_TOUUD_REG],
 			  &touud);
-	const uint64_t len = POWER_OF_2(soc_phys_address_size()) - touud;
+
+	uint64_t above_4g_base = touud;
+	if (CONFIG(SA_RESERVE_LOW_IOVA_FOR_EXTERNAL_DMA))
+		above_4g_base = CONFIG_SA_RESERVE_LOW_IOVA_FOR_EXTERNAL_DMA_LIMIT;
+
+	const uint64_t len = POWER_OF_2(soc_phys_address_size()) - above_4g_base;
 
 	const char *scope = acpi_device_path(dev);
 	acpigen_write_scope(scope);
-	acpigen_write_name_qword("A4GB", touud);
+	acpigen_write_name_qword("A4GB", above_4g_base);
 	acpigen_write_name_qword("A4GS", len);
 	acpigen_pop_len();
 
-	printk(BIOS_DEBUG, "PCI space above 4GB MMIO is at 0x%llx, len = 0x%llx\n", touud, len);
+	printk(BIOS_DEBUG, "PCI space above 4GB MMIO is at 0x%llx, len = 0x%llx\n",
+	       above_4g_base, len);
 }
 
 uint64_t sa_get_mmcfg_size(void)
@@ -372,7 +392,7 @@ uint64_t sa_get_dsm_size(void)
 					 >> DSM_LENGTH_MASK_LSB;
 	if (size_field <= 0x10) { /* 0x0 - 0x10 */
 		return size_field * 32 * MiB;
-	} else if ((size_field >= 0xF0) && (size_field >= 0xFE)) {
+	} else if ((size_field >= 0xF0) && (size_field <= 0xFE)) {
 		return ((uint64_t)size_field - 0xEF) * 4 * MiB;
 	} else {
 		switch (size_field) {
@@ -412,6 +432,31 @@ uint64_t sa_get_dpr_size(void)
 					 >> DPR_LENGTH_MASK_LSB;
 	return (uint64_t)size_field * MiB;
 }
+
+#if CONFIG(HAVE_ACPI_TABLES)
+unsigned long sa_write_dmar_igd_rmrr(unsigned long current, u8 igd_slot)
+{
+	const uintptr_t top_of_ram = cbmem_top();
+	const uintptr_t gsm_base = sa_get_gsm_base();
+	const uintptr_t tolud_base = sa_get_tolud_base();
+
+	if (!top_of_ram || gsm_base < top_of_ram || gsm_base >= tolud_base) {
+		printk(BIOS_ERR,
+		       "DMAR: Skip invalid IGD RMRR [0x%lx, 0x%lx), cbmem_top 0x%lx\n",
+		       (unsigned long)gsm_base, (unsigned long)tolud_base,
+		       (unsigned long)top_of_ram);
+		return current;
+	}
+
+	const unsigned long tmp = current;
+
+	current += acpi_create_dmar_rmrr(current, 0, gsm_base, tolud_base - 1);
+	current += acpi_create_dmar_ds_pci(current, 0, igd_slot, 0);
+	acpi_dmar_rmrr_fixup(tmp, current);
+
+	return current;
+}
+#endif
 
 struct device_operations systemagent_ops = {
 	.read_resources   = systemagent_read_resources,
@@ -490,6 +535,10 @@ static const unsigned short systemagent_ids[] = {
 	PCI_DID_INTEL_CML_H,
 	PCI_DID_INTEL_CML_H_4_2,
 	PCI_DID_INTEL_CML_H_8_2,
+	PCI_DID_INTEL_RKL_S_ID_8_1,
+	PCI_DID_INTEL_RKL_S_ID_6_1,
+	PCI_DID_INTEL_RKL_S_ID_8_1_2,
+	PCI_DID_INTEL_RKL_S_ID_DT,
 	PCI_DID_INTEL_TGL_ID_U_2_2,
 	PCI_DID_INTEL_TGL_ID_U_4_2,
 	PCI_DID_INTEL_TGL_ID_Y_2_2,
@@ -580,6 +629,16 @@ static const unsigned short systemagent_ids[] = {
 	PCI_DID_INTEL_RPL_P_ID_6,
 	PCI_DID_INTEL_RPL_P_ID_7,
 	PCI_DID_INTEL_RPL_P_ID_8,
+	PCI_DID_INTEL_BTL_S_ID_1,
+	PCI_DID_INTEL_BTL_S_ID_2,
+	PCI_DID_INTEL_BTL_S_ID_3,
+	PCI_DID_INTEL_BTL_S_ID_4,
+	PCI_DID_INTEL_BTL_S_ID_5,
+	PCI_DID_INTEL_BTL_S_ID_6,
+	PCI_DID_INTEL_BTL_S_ID_7,
+	PCI_DID_INTEL_BTL_S_ID_8,
+	PCI_DID_INTEL_BTL_S_ID_9,
+	PCI_DID_INTEL_BTL_S_ID_10,
 	PCI_DID_INTEL_SNR_ID,
 	0
 };

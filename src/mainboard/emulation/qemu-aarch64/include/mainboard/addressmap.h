@@ -11,6 +11,7 @@
  *
  * 0x0000_0000..0x0080_0000: Flash memory
  * 0x0900_0000..0x0900_1000: UART (PL011)
+ * 0x0902_0000..0x0902_1000: Firmware configuration (FW_CFG)
  * 0x0901_0000..0x0901_1000: RTC (PL031)
  * 0x0903_0000..0x0903_1000: GPIO (PL061)
  * 0x0904_0000..0x0904_1000: Secure UART (PL011)
@@ -20,16 +21,20 @@
  * 0x0e00_0000..0x0eff_ffff: Secure SRAM
  * 0x4000_0000..: RAM
  */
+#define VIRT_FLASH_BASE 0x00000000
 #define VIRT_UART_BASE 0x09000000
 #define VIRT_RTC_BASE 0x09010000
+#define VIRT_FW_CFG_BASE 0x09020000
 #define VIRT_GPIO_BASE 0x09030000
 #define VIRT_SECURE_UART_BASE 0x09040000
 #define VIRT_SMMU_BASE 0x09050000
 #define VIRT_MMIO_BASE 0x0a000000
 #define VIRT_PLATFORM_BUS_BASE 0x0c000000
 #define VIRT_SECRAM_BASE 0xe000000
+#define VIRT_SECRAM_SIZE (16 * 1024 * 1024) /* 16 MiB */
 #define VIRT_PCIE_LOW_MMIO_BASE 0x10000000
 #define VIRT_PCIE_LOW_MMIO_LIMIT 0x3efeffff
+#define VIRT_DRAM_START 0x40000000
 /*
  * From hw/arm/virt.c:
  * Highmem IO Regions: This memory map is floating, located after the RAM.

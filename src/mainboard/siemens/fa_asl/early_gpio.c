@@ -6,7 +6,11 @@
 
 /* Early pad configuration in bootblock */
 static const struct pad_config early_gpio_table[] = {
-
+	/* The following three bits are used to define the SPD data set slot in CBFS
+	   and therefore need to be set up early. */
+	PAD_CFG_GPI(GPP_E10, NONE, DEEP),
+	PAD_CFG_GPI(GPP_E12, NONE, DEEP),
+	PAD_CFG_GPI(GPP_E17, NONE, DEEP),
 };
 
 static const struct pad_config early_uart_gpio_table[] = {

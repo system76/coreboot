@@ -10,6 +10,7 @@ tests-y += edid-test
 tests-y += cbmem_console-romstage-test
 tests-y += cbmem_console-ramstage-test
 tests-y += fmap-test
+tests-y += fw_config-test
 tests-y += imd_cbmem-romstage-test
 tests-y += imd_cbmem-ramstage-test
 tests-y += region_file-test
@@ -81,6 +82,15 @@ fmap-test-srcs += tests/stubs/console.c
 fmap-test-srcs += src/lib/boot_device.c
 fmap-test-srcs += src/commonlib/region.c
 fmap-test-cflags += -I tests/include/tests/lib/fmap
+
+fw_config-test-stage := romstage
+fw_config-test-srcs += tests/lib/fw_config-test.c
+fw_config-test-srcs += tests/stubs/console.c
+fw_config-test-config += CONFIG_FW_CONFIG=1 \
+			 CONFIG_FW_CONFIG_SOURCE_CHROMEEC_CBI=1 \
+			 CONFIG_FW_CONFIG_SOURCE_CBFS=0 \
+			 CONFIG_FW_CONFIG_SOURCE_VPD=0 \
+			 CONFIG_FW_CONFIG_MAINBOARD_OVERRIDE=1
 
 imd_cbmem-ramstage-test-stage := ramstage
 imd_cbmem-ramstage-test-srcs += tests/lib/imd_cbmem-test.c
@@ -160,11 +170,13 @@ spd_cache-ddr3-test-srcs += src/lib/spd_cache.c
 spd_cache-ddr3-test-srcs += src/lib/crc_byte.c
 spd_cache-ddr3-test-srcs += src/commonlib/region.c
 spd_cache-ddr3-test-mocks += fmap_locate_area_as_rdev
-spd_cache-ddr3-test-config += CONFIG_SPD_CACHE_FMAP_NAME=\"RW_SPD_CACHE\" \
-				CONFIG_DIMM_MAX=4 CONFIG_DIMM_SPD_SIZE=256 \
+spd_cache-ddr3-test-mocks += fmap_locate_area_as_rdev_rw
+spd_cache-ddr3-test-config += CONFIG_DIMM_MAX=4 CONFIG_DIMM_SPD_SIZE=256 \
 				CONFIG_BOOT_DEVICE_MEMORY_MAPPED=1
 spd_cache-ddr3-test-cflags += -D__TEST_SPD_CACHE_DDR=3
 spd_cache-ddr3-test-cflags += -I tests/include/tests/lib/fmap
+spd_cache-ddr3-test-cflags += -DFMAP_SECTION_RW_SPD_CACHE_START=0x430000
+spd_cache-ddr3-test-cflags += -DFMAP_SECTION_RW_SPD_CACHE_SIZE=0x2000
 
 spd_cache-ddr4-test-srcs += tests/lib/spd_cache-test.c
 spd_cache-ddr4-test-srcs += tests/stubs/console.c
@@ -172,11 +184,13 @@ spd_cache-ddr4-test-srcs += src/lib/spd_cache.c
 spd_cache-ddr4-test-srcs += src/lib/crc_byte.c
 spd_cache-ddr4-test-srcs += src/commonlib/region.c
 spd_cache-ddr4-test-mocks += fmap_locate_area_as_rdev
-spd_cache-ddr4-test-config += CONFIG_SPD_CACHE_FMAP_NAME=\"RW_SPD_CACHE\" \
-				CONFIG_DIMM_MAX=4 CONFIG_DIMM_SPD_SIZE=512 \
+spd_cache-ddr4-test-mocks += fmap_locate_area_as_rdev_rw
+spd_cache-ddr4-test-config += CONFIG_DIMM_MAX=4 CONFIG_DIMM_SPD_SIZE=512 \
 				CONFIG_BOOT_DEVICE_MEMORY_MAPPED=1
 spd_cache-ddr4-test-cflags += -D__TEST_SPD_CACHE_DDR=4
 spd_cache-ddr4-test-cflags += -I tests/include/tests/lib/fmap
+spd_cache-ddr4-test-cflags += -DFMAP_SECTION_RW_SPD_CACHE_START=0x430000
+spd_cache-ddr4-test-cflags += -DFMAP_SECTION_RW_SPD_CACHE_SIZE=0x2000
 
 spd_cache-ddr5-test-srcs += tests/lib/spd_cache-test.c
 spd_cache-ddr5-test-srcs += tests/stubs/console.c
@@ -184,11 +198,13 @@ spd_cache-ddr5-test-srcs += src/lib/spd_cache.c
 spd_cache-ddr5-test-srcs += src/lib/crc_byte.c
 spd_cache-ddr5-test-srcs += src/commonlib/region.c
 spd_cache-ddr5-test-mocks += fmap_locate_area_as_rdev
-spd_cache-ddr5-test-config += CONFIG_SPD_CACHE_FMAP_NAME=\"RW_SPD_CACHE\" \
-				CONFIG_DIMM_MAX=4 CONFIG_DIMM_SPD_SIZE=1024 \
+spd_cache-ddr5-test-mocks += fmap_locate_area_as_rdev_rw
+spd_cache-ddr5-test-config += CONFIG_DIMM_MAX=4 CONFIG_DIMM_SPD_SIZE=1024 \
 				CONFIG_BOOT_DEVICE_MEMORY_MAPPED=1
 spd_cache-ddr5-test-cflags += -D__TEST_SPD_CACHE_DDR=5
 spd_cache-ddr5-test-cflags += -I tests/include/tests/lib/fmap
+spd_cache-ddr5-test-cflags += -DFMAP_SECTION_RW_SPD_CACHE_START=0x430000
+spd_cache-ddr5-test-cflags += -DFMAP_SECTION_RW_SPD_CACHE_SIZE=0x2000
 
 cbmem_stage_cache-test-srcs += tests/lib/cbmem_stage_cache-test.c
 cbmem_stage_cache-test-srcs += tests/stubs/console.c

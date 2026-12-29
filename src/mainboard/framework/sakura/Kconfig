@@ -6,6 +6,7 @@ config BOARD_FRAMEWORK_SAKURA_COMMON
 	select CRB_TPM
 	select DRIVERS_ACPI_THERMAL_ZONE
 	select DRIVERS_I2C_HID
+	select DRIVERS_INTEL_DPTF
 	select EC_GOOGLE_CHROMEEC
 	select EC_GOOGLE_CHROMEEC_ESPI
 	select EC_GOOGLE_CHROMEEC_ACPI_MEMMAP
@@ -18,6 +19,7 @@ config BOARD_FRAMEWORK_SAKURA_COMMON
 	select HAVE_INTEL_PTT
 	select INTEL_GMA_HAVE_VBT
 	select INTEL_LPSS_UART_FOR_CONSOLE
+	select MB_COMPRESS_RAMSTAGE_LZ4
 	select MEMORY_MAPPED_TPM
 	select PMC_IPC_ACPI_INTERFACE
 	select MAINBOARD_HAS_TPM2
@@ -98,5 +100,26 @@ config UART_FOR_CONSOLE
 # PM Timer Disabled, saves power
 config USE_PM_ACPI_TIMER
 	default n
+
+# The EC firmware lives in its own flash descriptor region (SI_EC, see
+# board.fmd), outside the BIOS region. Unless the image is built with a flash
+# descriptor (HAVE_IFD_BIN), the EC region has to be flashed explicitly, e.g.
+# with flashrom and a layout file. If left empty, the region stays empty (0xff).
+config FRAMEWORK_EC_FW_FILE
+	string "EC firmware blob"
+	default ""
+	help
+	  Path to the Embedded Controller firmware. Must fit the SI_EC FMAP
+	  region (512K). Leave empty to not touch the EC region.
+
+# The IE region (SI_IE, see board.fmd) is populated in the vendor image. Like
+# the EC region it lives outside the BIOS region; left empty, the region stays
+# empty (0xff).
+config FRAMEWORK_IE_FW_FILE
+	string "IE firmware blob"
+	default ""
+	help
+	  Path to the IE region firmware. Must fit the SI_IE FMAP region
+	  (1948K). Leave empty to not touch the IE region.
 
 endif

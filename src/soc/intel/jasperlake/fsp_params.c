@@ -75,9 +75,12 @@ void platform_fsp_silicon_init_params_cb(FSPS_UPD *supd)
 	const bool lockdown_by_fsp = get_lockdown_config() == CHIPSET_LOCKDOWN_FSP;
 	params->PchLockDownGlobalSmi = lockdown_by_fsp;
 	params->PchLockDownBiosInterface = lockdown_by_fsp;
-	params->PchUnlockGpioPads = !lockdown_by_fsp;
+	params->PchUnlockGpioPads = 0;
 	params->RtcMemoryLock = lockdown_by_fsp;
 	params->SkipPamLock = !lockdown_by_fsp;
+
+	/* Skip setting D0I3 bit for all HECI devices */
+	params->DisableD0I3SettingForHeci = 1;
 
 	/* coreboot will send EOP before loading payload */
 	params->EndOfPostMessage = EOP_DISABLE;
@@ -85,7 +88,7 @@ void platform_fsp_silicon_init_params_cb(FSPS_UPD *supd)
 	/* Legacy 8254 timer support */
 	bool use_8254 = get_uint_option("legacy_8254_timer", CONFIG(USE_LEGACY_8254_TIMER));
 	params->Enable8254ClockGating = !use_8254;
-	params->Enable8254ClockGatingOnS3 = 1;
+	params->Enable8254ClockGatingOnS3 = !use_8254;
 
 	/*
 	 * Legacy PM ACPI Timer (and TCO Timer)

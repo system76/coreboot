@@ -13,6 +13,7 @@
 #include <device/mmio.h>
 #include <device/pci_def.h>
 #include <device/pci_ops.h>
+#include <limits.h>
 #include <soc/data_fabric.h>
 #include <soc/iomap.h>
 #include <soc/pci_devs.h>
@@ -100,114 +101,44 @@ static unsigned long ivhd_dev_range(unsigned long current, uint16_t start_devid,
 	return current;
 }
 
-static unsigned long add_ivhd_dev_entry(struct device *parent, struct device *dev,
-					unsigned long *current, uint8_t type, uint8_t data)
+static struct device *acpi_ivhd_domain(struct device *iommu_domain, unsigned int index)
 {
-	if (type == IVHD_DEV_4_BYTE_SELECT) {
-		unsigned long next = ALIGN_UP(*current, 4);
-		if (!check_acpi_tables_write_limit(next, sizeof(ivrs_ivhd_generic_t)))
-			return *current;
+	if (CONFIG(SOC_AMD_COMMON_BLOCK_ACPI_IVRS_MULTI_DOMAIN))
+		return soc_acpi_ivhd_domain(iommu_domain, index);
 
-		/* 4-byte IVHD structures must be aligned to the 4-byte boundary. */
-		*current = next;
-		ivrs_ivhd_generic_t *ivhd_entry = (ivrs_ivhd_generic_t *)*current;
-		memset(ivhd_entry, 0, sizeof(*ivhd_entry));
-
-		ivhd_entry->type = type;
-		ivhd_entry->dev_id = dev->path.pci.devfn | (dev->upstream->secondary << 8);
-		ivhd_entry->dte_setting = data;
-		*current += sizeof(ivrs_ivhd_generic_t);
-	} else if (type == IVHD_DEV_8_BYTE_ALIAS_SELECT) {
-		if (!check_acpi_tables_write_limit(*current, sizeof(ivrs_ivhd_alias_t)))
-			return *current;
-
-		ivrs_ivhd_alias_t *ivhd_entry = (ivrs_ivhd_alias_t *)*current;
-		memset(ivhd_entry, 0, sizeof(*ivhd_entry));
-
-		ivhd_entry->type = type;
-		ivhd_entry->dev_id = dev->path.pci.devfn | (dev->upstream->secondary << 8);
-		ivhd_entry->dte_setting = data;
-		ivhd_entry->reserved1 = 0;
-		ivhd_entry->reserved2 = 0;
-		ivhd_entry->source_dev_id = parent->path.pci.devfn |
-					    (parent->upstream->secondary << 8);
-		*current += sizeof(ivrs_ivhd_alias_t);
-	}
-
-	return *current;
+	return index == 0 ? iommu_domain : NULL;
 }
 
-static void ivrs_add_device_or_bridge(struct device *parent, struct device *dev,
-				      unsigned long *current)
-{
-	unsigned int header_type, is_pcie;
-
-	header_type = dev->hdr_type & 0x7f;
-	is_pcie = pci_find_capability(dev, PCI_CAP_ID_PCIE);
-
-	if (((header_type == PCI_HEADER_TYPE_NORMAL) ||
-	     (header_type == PCI_HEADER_TYPE_BRIDGE)) && is_pcie) {
-		/* Device or Bridge is PCIe */
-		add_ivhd_dev_entry(parent, dev, current, IVHD_DEV_4_BYTE_SELECT, 0x0);
-	} else if ((header_type == PCI_HEADER_TYPE_NORMAL) && !is_pcie) {
-		/* Device is legacy PCI or PCI-X */
-		add_ivhd_dev_entry(parent, dev, current, IVHD_DEV_8_BYTE_ALIAS_SELECT, 0x0);
-	}
-}
-
-static void add_ivhd_device_entries(struct device *parent, struct device *dev,
-				    unsigned int depth, int linknum, int8_t *root_level,
-				    unsigned long *current, uint16_t nb_bus)
-{
-	struct device *sibling;
-
-	if (!root_level)
-		return;
-
-	if (dev->path.type == DEVICE_PATH_PCI) {
-		if ((dev->upstream->secondary == nb_bus) &&
-		    (dev->path.pci.devfn == 0x0))
-			*root_level = depth;
-
-		if ((*root_level != -1) && (dev->enabled))
-			if (depth != *root_level)
-				ivrs_add_device_or_bridge(parent, dev, current);
-	}
-
-	if (!dev->downstream)
-		return;
-	for (sibling = dev->downstream->children; sibling; sibling = sibling->sibling)
-		add_ivhd_device_entries(dev, sibling, depth + 1, depth, root_level, current,
-					nb_bus);
-}
-
-static unsigned long acpi_ivhd_misc(unsigned long current, struct device *dev)
+static unsigned long acpi_ivhd_domain_entries(unsigned long current, struct device *dev)
 {
 	u8 dte_setting = IVHD_DTE_LINT_1_PASS | IVHD_DTE_LINT_0_PASS |
 		       IVHD_DTE_SYS_MGT_NO_TRANS | IVHD_DTE_NMI_PASS |
 		       IVHD_DTE_EXT_INT_PASS | IVHD_DTE_INIT_PASS;
-	int8_t root_level = -1;
 	struct resource *res;
 
 	/*
-	 * Add all possible PCI devices in the domain that can generate transactions
-	 * processed by IOMMU. Start with device <bus>:01.0
+	 * Create one inclusive IVHD PCI Device ID range for the IOMMU domain. Use
+	 * max_subordinate (last bus number decoded to this domain) so hot-plug / SR-IOV Device
+	 * IDs are covered, not only buses present at boot. Start at <bus>:00.3 (after host
+	 * bridge / IOAPIC / IOMMU at 00.0-00.2). End at <max_subordinate>:1f.7, the last
+	 * Device ID on the last possible bus within the domain.
 	 */
-	current = ivhd_dev_range(current, PCI_DEVFN(0, 3) | (dev->downstream->secondary << 8),
-				 0xff | (dev->downstream->subordinate << 8), 0);
-
-	add_ivhd_device_entries(NULL, dev, 0, -1, &root_level,
-		&current, dev->downstream->secondary);
+	const uint16_t devid_start = PCI_DEVFN(0, 3) | (dev->downstream->secondary << 8);
+	const uint16_t devid_end = PCI_DEVFN(0x1f, 7) |
+				   (dev->downstream->max_subordinate << 8);
+	current = ivhd_dev_range(current, devid_start, devid_end, 0);
 
 	res = probe_resource(dev, IOMMU_IOAPIC_IDX);
 	if (res) {
 		/* Describe IOAPIC associated with the IOMMU */
+		const uint16_t devid_ioapic = PCI_DEVFN(0, 1) |
+					      (dev->downstream->secondary << 8);
 		current = acpi_fill_ivrs_ioapic(current, (uintptr_t)res->base,
-				      PCI_DEVFN(0, 1) | (dev->downstream->secondary << 8), 0);
+						devid_ioapic, 0);
 	}
 
 	/* If the domain has secondary bus as zero then associate HPET & FCH IOAPIC */
-	if (dev->downstream->secondary == 0) {
+	if (dev->downstream->secondary == 0 && dev->downstream->segment_group == 0) {
 		/* Describe HPET */
 		current = ivhd_describe_hpet(current, 0x00, SMBUS_DEVFN);
 		/* Describe FCH IOAPICs */
@@ -215,6 +146,46 @@ static unsigned long acpi_ivhd_misc(unsigned long current, struct device *dev)
 				      SMBUS_DEVFN, dte_setting);
 	}
 
+	return current;
+}
+
+static bool ivhd_domain_valid(struct device *owner, struct device *domain,
+			      unsigned int index)
+{
+	if (!CONFIG(SOC_AMD_COMMON_BLOCK_ACPI_IVRS_MULTI_DOMAIN))
+		return true;
+
+	if (!domain->enabled || !domain->downstream ||
+	    domain->downstream->segment_group != owner->downstream->segment_group ||
+	    domain->downstream->secondary > domain->downstream->max_subordinate)
+		return false;
+
+	/* Do not emit duplicate or overlapping requester ranges in one IVHD. */
+	for (unsigned int previous = 0; previous < index; previous++) {
+		struct device *other = acpi_ivhd_domain(owner, previous);
+		if (!other || !other->enabled || !other->downstream ||
+		    other->downstream->segment_group != domain->downstream->segment_group)
+			continue;
+		if (domain->downstream->secondary <= other->downstream->max_subordinate &&
+		    other->downstream->secondary <= domain->downstream->max_subordinate)
+			return false;
+	}
+	return true;
+}
+
+static unsigned long acpi_ivhd_misc(unsigned long current, struct device *iommu_domain)
+{
+	struct device *domain;
+
+	for (unsigned int index = 0;
+	     (domain = acpi_ivhd_domain(iommu_domain, index)); index++) {
+		if (!ivhd_domain_valid(iommu_domain, domain, index)) {
+			printk(BIOS_WARNING, "IVRS: invalid peer domain %u for domain %u\n",
+			       dev_get_domain_id(domain), dev_get_domain_id(iommu_domain));
+			continue;
+		}
+		current = acpi_ivhd_domain_entries(current, domain);
+	}
 	return current;
 }
 
@@ -254,7 +225,7 @@ static unsigned long acpi_fill_ivrs40(unsigned long current, acpi_ivrs_ivhd_t *i
 	current_backup = current;
 	current = acpi_ivhd_misc(current, nb_dev->upstream->dev);
 
-	if (nb_dev->upstream->secondary == 0) {
+	if (nb_dev->upstream->secondary == 0 && nb_dev->upstream->segment_group == 0) {
 		/* Describe EMMC */
 		if (CONFIG(SOC_AMD_COMMON_BLOCK_EMMC)) {
 			/* PCI_DEVFN(0x13, 1) doesn't exist in the hardware, but it's what the
@@ -342,6 +313,9 @@ static unsigned long acpi_fill_ivrs(acpi_ivrs_t *ivrs, unsigned long current)
 	ivhd = &ivrs->ivhd;
 
 	while ((dev = dev_find_path(dev, DEVICE_PATH_DOMAIN)) != NULL) {
+		if (!acpi_ivhd_domain(dev, 0))
+			continue;
+
 		nb_dev = pcidev_path_behind(dev->downstream, PCI_DEVFN(0, 0));
 		iommu_dev = pcidev_path_behind(dev->downstream, PCI_DEVFN(0, 2));
 		domain = dev_get_domain_id(dev);
@@ -361,7 +335,16 @@ static unsigned long acpi_fill_ivrs(acpi_ivrs_t *ivrs, unsigned long current)
 
 			continue;
 		}
+		if (!iommu_dev->enabled) {
+			printk(BIOS_WARNING, "%s: IOMMU device disabled on domain %u\n",
+			       __func__, domain);
+			if (domain == 0)
+				return (unsigned long)ivrs;
 
+			continue;
+		}
+
+		memset(ivhd, 0, sizeof(*ivhd));
 		ivhd->type = IVHD_BLOCK_TYPE_LEGACY__FIXED;
 		ivhd->length = sizeof(struct acpi_ivrs_ivhd);
 
@@ -370,15 +353,36 @@ static unsigned long acpi_fill_ivrs(acpi_ivrs_t *ivrs, unsigned long current)
 		ivhd->capability_offset = pci_find_capability(iommu_dev, IOMMU_CAP_ID);
 		ivhd->iommu_base_low = pci_read_config32(iommu_dev, IOMMU_CAP_BASE_LO) & 0xffffc000;
 		ivhd->iommu_base_high = pci_read_config32(iommu_dev, IOMMU_CAP_BASE_HI);
+		if (!ivhd->capability_offset ||
+		    (!ivhd->iommu_base_low && !ivhd->iommu_base_high)) {
+			printk(BIOS_WARNING, "%s: IOMMU capability/BAR invalid on domain %u\n",
+			       __func__, domain);
+			if (domain == 0)
+				return (unsigned long)ivrs;
+
+			continue;
+		}
 
 		cap_offset_0 = pci_read_config32(iommu_dev, ivhd->capability_offset);
 		cap_offset_c = pci_read_config32(iommu_dev,
 						ivhd->capability_offset + 0xC);
 		cap_offset_10 = pci_read_config32(iommu_dev,
 						ivhd->capability_offset + 0x10);
-		mmio_x18_value = read64p(ivhd->iommu_base_low + 0x18);
-		mmio_x30_value = read64p(ivhd->iommu_base_low + 0x30);
-		mmio_x4000_value = read64p(ivhd->iommu_base_low + 0x4000);
+		const u64 iommu_base64 = ivhd->iommu_base_low |
+			((u64)ivhd->iommu_base_high << 32);
+		if (iommu_base64 > UINTPTR_MAX) {
+			printk(BIOS_WARNING,
+			       "%s: IOMMU BAR 0x%llx is not addressable on domain %u\n",
+			       __func__, iommu_base64, domain);
+			if (domain == 0)
+				return (unsigned long)ivrs;
+
+			continue;
+		}
+		const uintptr_t iommu_base = (uintptr_t)iommu_base64;
+		mmio_x18_value = read64p(iommu_base + 0x18);
+		mmio_x30_value = read64p(iommu_base + 0x30);
+		mmio_x4000_value = read64p(iommu_base + 0x4000);
 
 		ivhd->flags |= ((mmio_x30_value & MMIO_EXT_FEATURE_PPR_SUP) ?
 							IVHD_FLAG_PPE_SUP : 0);
@@ -469,6 +473,11 @@ unsigned long acpi_add_ivrs_table(unsigned long current, acpi_rsdp_t *rsdp)
 	current = acpi_align_current(current);
 	ivrs = (acpi_ivrs_t *)current;
 	acpi_create_ivrs(ivrs, acpi_fill_ivrs);
+	if (ivrs->ivhd.length < sizeof(ivrs->ivhd)) {
+		printk(BIOS_WARNING, "IVRS omitted: no valid IOMMU was found\n");
+		return current;
+	}
+
 	current += ivrs->header.length;
 	acpi_add_table(rsdp, ivrs);
 

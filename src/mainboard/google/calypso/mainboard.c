@@ -7,6 +7,7 @@
 #include <cbmem.h>
 #include <commonlib/bsd/cbmem_id.h>
 #include <commonlib/coreboot_tables.h>
+#include <console/uart.h>
 #include <delay.h>
 #include <device/device.h>
 #include "display.h"
@@ -26,6 +27,10 @@
 
 bool mainboard_needs_pcie_init(void)
 {
+	/* Skip PCIe initialization if boot mode is "low-battery" or "off-mode charging"*/
+	if (is_low_power_boot_with_charger())
+		return false;
+
 	return mainboard_nvme_present();
 }
 
@@ -39,17 +44,6 @@ static void trigger_critical_battery_shutdown(void)
 	platform_handle_emergency_low_battery();
 
 	google_chromeec_ap_poweroff();
-}
-
-static void load_qc_se_firmware_early(void)
-{
-	/* ADSP I2C (Charger/Fuel gauge) */
-	qupv3_se_fw_load_and_init(QUPV3_2_SE4, SE_PROTOCOL_I2C, MIXED);
-
-	gpi_firmware_load(QUP_0_GSI_BASE);
-	gpi_firmware_load(QUP_1_GSI_BASE);
-	gpi_firmware_load(QUP_2_GSI_BASE);
-	gpi_firmware_load(QUP_3_GSI_BASE);
 }
 
 #if CONFIG(PLATFORM_HAS_OFF_MODE_CHARGING_INDICATOR)
@@ -69,8 +63,6 @@ static void handle_low_power_charging_boot(enum boot_mode_t boot_mode)
 	if (!pll_init_and_set(apss_ncc0, L_VAL_710P4MHz))
 		printk(BIOS_DEBUG, "CPU Frequency set to 710MHz\n");
 
-	/* Placeholder for display stop before launching charging applet */
-
 	if (CONFIG(EC_GOOGLE_CHROMEEC) && detect_ac_unplug_event())
 		chromeec_finalize_and_poweroff(false);
 
@@ -87,35 +79,27 @@ static void mainboard_init(void *chip_info)
 	/* Do early display init for low/off-mode charging */
 	if ((boot_mode == LB_BOOT_MODE_LOW_BATTERY) ||
 			 (boot_mode == LB_BOOT_MODE_LOW_BATTERY_CHARGING) ||
-			 (boot_mode == LB_BOOT_MODE_OFFMODE_CHARGING)) {
+			 (boot_mode == LB_BOOT_MODE_OFFMODE_CHARGING))
 		/* Clear pending events before entering low-power boot */
 		clear_pending_ec_events();
 
+	/*
+	 * Low-battery boot indicator is done. Therefore, power off if battery
+	 * is critical and not charging
+	 */
+	if (boot_mode == LB_BOOT_MODE_LOW_BATTERY) {
 		/*
 		 * Manual delay for panel readiness; required because standard SOC IP
 		 * initialization is bypassed to prioritize fast-charging boot speeds.
 		 */
 		mdelay(250);
 		display_startup();
-	}
-
-	/*
-	 * Low-battery boot indicator is done. Therefore, power off if battery
-	 * is critical and not charging
-	 */
-	if (boot_mode == LB_BOOT_MODE_LOW_BATTERY)
 		trigger_critical_battery_shutdown();
-
-	load_qc_se_firmware_early();
+	}
 
 	/* Skip mainboard initialization if boot mode is "low-battery" or "off-mode charging" */
-	if (is_low_power_boot_with_charger()) {
-		handle_low_power_charging_boot(boot_mode);
-		halt();
-	}
-
-	/* FIXME: Enable slow battery charging until fast charging support is added */
-	enable_slow_battery_charging();
+	if (is_low_power_boot_with_charger())
+		configure_soccp_charging_mode_bootloader();
 }
 
 static void setup_audio_gpios(void)
@@ -158,8 +142,24 @@ void mainboard_soc_init(void)
 
 	enum boot_mode_t boot_mode = get_boot_mode();
 
+	/* Skip mainboard initialization if boot mode is "low-battery" or "off-mode charging" */
+	if (is_low_power_boot_with_charger()) {
+		handle_low_power_charging_boot(boot_mode);
+		halt();
+	}
+
 	if (boot_mode == LB_BOOT_MODE_NORMAL || boot_mode == LB_BOOT_MODE_NO_BATTERY)
 		display_startup();
+
+	/*
+	 * Keeping UFS rails enabled in all non-NVMe/unprovisioned cases is required so
+	 * UFS bring-up/factory units remain bootable.
+	 *
+	 * Only disable UFS rails when STORAGE_TYPE is explicitly NVMe so
+	 * unprovisioned/bring-up UFS units remain bootable.
+	 */
+	if (CONFIG(FW_CONFIG) && fw_config_probe(FW_CONFIG(STORAGE_TYPE, STORAGE_TYPE_NVME)))
+		ufs_rpmh_disable();
 
 	/* Setup audio related initial config */
 	setup_audio();
@@ -174,23 +174,32 @@ static void load_qc_se_firmware_late(void)
 	 * Load console UART QUP firmware.
 	 * This is required even if coreboot's serial output is disabled.
 	 */
-	if (!CONFIG(CONSOLE_SERIAL))
+	if (!console_serial_enabled())
 		qupv3_se_fw_load_and_init(QUPV3_2_SE5, SE_PROTOCOL_UART, FIFO);
 
 	qupv3_se_fw_load_and_init(QUPV3_1_SE0, SE_PROTOCOL_I2C, MIXED); /* Touch I2C */
 	qupv3_se_fw_load_and_init(QUPV3_1_SE6, SE_PROTOCOL_UART, FIFO); /* BT UART */
 	qupv3_se_fw_load_and_init(QUPV3_0_SE0, SE_PROTOCOL_I2C, MIXED); /* Trackpad I2C */
 
-	qupv3_se_fw_load_and_init(QUPV3_0_SE3, SE_PROTOCOL_I2C, MIXED); /* USB-C0 Re-Timer I2C */
-	qupv3_se_fw_load_and_init(QUPV3_0_SE7, SE_PROTOCOL_I2C, MIXED); /* USB-C1 Re-Timer I2C */
-	qupv3_se_fw_load_and_init(QUPV3_1_SE5, SE_PROTOCOL_I2C, MIXED); /* USB-C2 Re-Timer I2C */
-
-	qupv3_se_fw_load_and_init(QUPV3_0_SE5, SE_PROTOCOL_I2C, MIXED); /* eUSB repeater */
+	qupv3_se_fw_load_and_init(QUPV3_0_SE5, SE_PROTOCOL_I2C, GSI); /* eUSB repeater */
 }
 
 static void mainboard_late_init(struct device *dev)
 {
 	load_qc_se_firmware_late();
+}
+
+bool platform_get_charging_status(void)
+{
+	if (!CONFIG(EC_GOOGLE_CHROMEEC))
+		return false;
+
+	struct ec_response_battery_get_misc_info misc_info;
+
+	if (google_chromeec_get_battery_misc_info(&misc_info) != 0)
+		return false;
+
+	return !!(misc_info.battery_status & STATUS_FULLY_CHARGED);
 }
 
 static void mainboard_enable(struct device *dev)

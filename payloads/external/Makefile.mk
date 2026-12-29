@@ -162,6 +162,37 @@ ifeq ($(CONFIG_EDK2_ENABLE_IPXE),y)
 IPXE_EFI := payloads/external/iPXE/ipxe/ipxe.rom
 endif
 
+# edk2 loads the GOP driver and vbt.bin from CBFS, and only decodes LZMA.
+ifeq ($(CONFIG_EDK2_GOP_DRIVER),y)
+cbfs-files-y += IntelGopDriver.efi
+IntelGopDriver.efi-file := $(call strip_quotes,$(CONFIG_EDK2_GOP_FILE))
+IntelGopDriver.efi-type := raw
+IntelGopDriver.efi-compression := LZMA
+endif
+
+# Optional edk2 assets in CBFS (efi/<name>) instead of embedding in the FV.
+ifeq ($(CONFIG_EDK2_CBFS_ASSETS),y)
+EDK2_BOOTSPLASH_SRC := $(call strip_quotes,$(CONFIG_EDK2_BOOTSPLASH_FILE))
+ifneq ($(EDK2_BOOTSPLASH_SRC),)
+ifeq ($(filter /%,$(EDK2_BOOTSPLASH_SRC)),)
+EDK2_BOOTSPLASH_SRC := $(top)/$(EDK2_BOOTSPLASH_SRC)
+endif
+$(obj)/efi_logo.bmp: $(EDK2_BOOTSPLASH_SRC)
+	printf "    CONVERT    $(subst $(obj)/,,$(@))\n"
+	convert -background None $< BMP3:$@
+
+cbfs-files-y += efi/logo.bmp
+efi/logo.bmp-file := $(obj)/efi_logo.bmp
+efi/logo.bmp-type := raw
+endif
+ifeq ($(CONFIG_EDK2_ENABLE_IPXE),y)
+cbfs-files-y += efi/ipxe.efi
+efi/ipxe.efi-file := $(IPXE_EFI)
+efi/ipxe.efi-type := raw
+efi/ipxe.efi-compression := LZMA
+endif
+endif
+
 ifeq ($(CONFIG_PAYLOAD_EDK2)$(CONFIG_SMMSTORE)$(CONFIG_DRIVERS_OPTION_CFR),yyy)
 ifeq ($(CONFIG_DRIVERS_EFI_VARIABLE_STORE),)
 show_notices:: warn_no_option_cfr_enabled
@@ -215,6 +246,7 @@ EDK2_PAYLOAD_ARGS = \
 	CONFIG_EDK2_DEBUG=$(CONFIG_EDK2_DEBUG) \
 	CONFIG_EDK2_RELEASE=$(CONFIG_EDK2_RELEASE) \
 	CONFIG_EDK2_BOOTSPLASH_FILE=$(CONFIG_EDK2_BOOTSPLASH_FILE) \
+	CONFIG_EDK2_CBFS_ASSETS=$(CONFIG_EDK2_CBFS_ASSETS) \
 	CONFIG_EDK2_BOOT_MANAGER_ESCAPE=$(CONFIG_EDK2_BOOT_MANAGER_ESCAPE) \
 	CONFIG_EDK2_BOOT_TIMEOUT=$(CONFIG_EDK2_BOOT_TIMEOUT) \
 	CONFIG_EDK2_CBMEM_LOGGING=$(CONFIG_EDK2_CBMEM_LOGGING) \
@@ -234,8 +266,6 @@ EDK2_PAYLOAD_ARGS = \
 	CONFIG_EDK2_SECURE_BOOT_SUPPORT=$(CONFIG_EDK2_SECURE_BOOT_SUPPORT) \
 	CONFIG_EDK2_SECURE_BOOT_DEFAULT_ENABLE=$(CONFIG_EDK2_SECURE_BOOT_DEFAULT_ENABLE) \
 	CONFIG_EDK2_GOP_DRIVER=$(CONFIG_EDK2_GOP_DRIVER) \
-	CONFIG_EDK2_GOP_FILE=$(CONFIG_EDK2_GOP_FILE) \
-	CONFIG_INTEL_GMA_VBT_FILE=$(CONFIG_INTEL_GMA_VBT_FILE) \
 	CONFIG_EDK2_DISABLE_TPM=$(CONFIG_EDK2_DISABLE_TPM) \
 	CONFIG_EDK2_USE_LAPIC_TIMER=$(CONFIG_EDK2_USE_LAPIC_TIMER) \
 	CONFIG_SOC_AMD_COMMON_BLOCK_PSP_GEN2=$(CONFIG_SOC_AMD_COMMON_BLOCK_PSP_GEN2) \
@@ -253,6 +283,7 @@ EDK2_PAYLOAD_ARGS = \
 	OBJCOPY_x86_64=$(OBJCOPY_x86_64) \
 	OBJCOPY_arm=$(OBJCOPY_arm) \
 	OBJCOPY_arm64=$(OBJCOPY_arm64) \
+	NASM=$(NASM) \
 	MFLAGS= MAKEFLAGS= \
 	CONFIG_EDK2_IPXE=$(CONFIG_EDK2_ENABLE_IPXE) \
 	CONFIG_EDK2_IPXE_OPTION_NAME=$(CONFIG_EDK2_IPXE_OPTION_NAME) \
@@ -359,6 +390,7 @@ payloads/external/Memtest86Plus/$(memtest_dir)/memtest: $(DOTCONFIG)
 		CONFIG_MEMTEST_STABLE=$(CONFIG_MEMTEST_STABLE) \
 		CONFIG_MEMTEST86PLUS_V5=$(CONFIG_MEMTEST86PLUS_V5) \
 		CONFIG_MEMTEST86PLUS_V6=$(CONFIG_MEMTEST86PLUS_V6) \
+		CONFIG_MEMTEST86PLUS_ARCH_64=$(CONFIG_MEMTEST86PLUS_ARCH_64) \
 		$(MEMTEST_SERIAL_OPTIONS) \
 		MFLAGS= MAKEFLAGS=
 
@@ -430,6 +462,7 @@ ifeq ($(CONFIG_PAYLOAD_LINUXBOOT),y)
 endif # CONFIG_PAYLOAD_LINUXBOOT
 endif # CONFIG_LINUXBOOT_CROSS_COMPILE
 .PHONY: linuxboot
+payloads/external/LinuxBoot/build/Image: $(DOTCONFIG)
 payloads/external/LinuxBoot/build/Image payloads/external/LinuxBoot/build/initramfs linuxboot:
 	$(MAKE) -C payloads/external/LinuxBoot \
 		CPUS=$(CPUS) \
@@ -457,7 +490,9 @@ payloads/external/LinuxBoot/build/Image payloads/external/LinuxBoot/build/initra
 		CONFIG_LINUXBOOT_UROOT_SHELL=$(CONFIG_LINUXBOOT_UROOT_SHELL) \
 		CONFIG_LINUXBOOT_UROOT_COMMANDS=$(CONFIG_LINUXBOOT_UROOT_COMMANDS) \
 		CONFIG_LINUXBOOT_UROOT_FILES=$(CONFIG_LINUXBOOT_UROOT_FILES) \
+		CONFIG_LINUXBOOT_UROOT_REPOSITORY=$(CONFIG_LINUXBOOT_UROOT_REPOSITORY) \
 		CONFIG_LINUXBOOT_DTS_FILE=$(CONFIG_LINUXBOOT_DTS_FILE) \
+		DOTCONFIG=$(abspath $(DOTCONFIG)) \
 		$(subst payloads/external/LinuxBoot/,,$@)
 
 # BOOTBOOT

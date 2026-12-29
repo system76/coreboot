@@ -31,12 +31,14 @@ config SOC_SPECIFIC_OPTIONS
 	select SOC_AMD_COMMON_BLOCK_ACPI_CPPC
 	select SOC_AMD_COMMON_BLOCK_ACPI_CPU_POWER_STATE
 	select SOC_AMD_COMMON_BLOCK_ACPI_IVRS
+	select SOC_AMD_COMMON_BLOCK_ACPI_IVRS_MULTI_DOMAIN
 	select SOC_AMD_COMMON_BLOCK_ACPI_MADT
 	select SOC_AMD_COMMON_BLOCK_AOAC
 	select SOC_AMD_COMMON_BLOCK_APOB
 	select SOC_AMD_COMMON_BLOCK_BANKED_GPIOS
 	select SOC_AMD_COMMON_BLOCK_CONFIG
 	select SOC_AMD_COMMON_BLOCK_CPUFREQ_FAM1AH
+	select SOC_AMD_COMMON_BLOCK_CPU_COUNT_FROM_TOPOLOGY
 	select SOC_AMD_COMMON_BLOCK_DATA_FABRIC
 	select SOC_AMD_COMMON_BLOCK_DATA_FABRIC_DOMAIN
 	select SOC_AMD_COMMON_BLOCK_DATA_FABRIC_MULTI_PCI_SEGMENT
@@ -56,6 +58,8 @@ config SOC_SPECIFIC_OPTIONS
 	select SOC_AMD_COMMON_BLOCK_PCI_MMCONF
 	select SOC_AMD_COMMON_BLOCK_PM
 	select SOC_AMD_COMMON_BLOCK_PSP_GEN2
+	select SOC_AMD_COMMON_BLOCK_PSP_SMM_LOCK if HAVE_SMI_HANDLER
+	select SOC_AMD_COMMON_BLOCK_PSP_DF_LOCK
 	select SOC_AMD_COMMON_BLOCK_PSP_SMI
 	select SOC_AMD_COMMON_BLOCK_PSP_SPL
 	select SOC_AMD_COMMON_BLOCK_RESET
@@ -92,6 +96,22 @@ config CHIPSET_DEVICETREE
 	string
 	default "soc/amd/turin_poc/chipset.cb"
 
+config OPENSIL_IOAPIC_ID_BASE
+	hex
+	default 0xf0
+	help
+	  First IOAPIC ID programmed by openSIL. coreboot reads the programmed
+	  IDs when generating the MADT. Boards may override this default to
+	  choose their IOAPIC ID range.
+
+config OPENSIL_MPIO_EARLY_BMC_LINK_LANE
+	int
+	default 134
+	help
+	  Default BMC link lane in the openSIL input block. A bmc chip in the
+	  devicetree overrides it with the chip's start_lane before the
+	  first silicon initialization phase.
+
 config DRIVERS_I2C_DESIGNWARE_CLOCK_MHZ
 	int
 	default 150
@@ -117,6 +137,28 @@ config STACK_SIZE
 config MAX_CPUS
 	int
 	default 384
+
+config MAX_SOCKET
+	int
+	range 1 2
+	help
+	  Number of sockets described to the openSIL host adapter. The default
+	  remains one. Describing a second socket does not by itself provide
+	  the SoC device tree, resource access or ACPI support required for 2P.
+
+config TURIN_MAX_NUMA_DOMAINS
+	int
+	default 64
+	help
+	  Bound storage for fabric proximity domains and the SLIT matrix.
+	  Larger discoveries omit NUMA tables without truncating the topology.
+
+config TURIN_MAX_MEMORY_RANGES
+	int
+	default 1024
+	help
+	  Bound storage for fabric memory-affinity and capacity tuples,
+	  including ranges split among CCXs and hoisted address windows.
 
 config PSP_APOB_DRAM_ADDRESS
 	hex
@@ -179,6 +221,7 @@ menu "PSP Configuration Options"
 
 config AMDFW_CONFIG_FILE
 	string "AMD FW configuration file"
+	default "src/soc/amd/turin_poc/fw.cfg" if USE_AMD_BLOBS
 	default ""
 	help
 	  Specify the path the fw.cfg file describing the PSP blobs to be
@@ -196,8 +239,12 @@ config PSP_INIT_ESPI
 	  Loader.
 
 config PSP_UNLOCK_SECURE_DEBUG
-	bool
-	default y
+	bool "Unlock secure debug"
+	default n
+	help
+	  Request PSP secure debug unlock for development. This sets the debug
+	  soft-fuse bit and adds an unlock token. Leave disabled when debug
+	  access is not required.
 
 config HAVE_PSP_WHITELIST_FILE
 	bool "Include a debug whitelist file in PSP build"
@@ -231,6 +278,7 @@ config PSPV2_MBOX_CMD_OFFSET
 
 config PSP_EARLY_VGA_IMAGE
 	string "PSP Early VGA image file path"
+	default "3rdparty/amd_blobs/turin/EarlyVga.bin" if USE_AMD_BLOBS
 	default ""
 	help
 	  Path to the optional early VGA image to be displayed by PSP before
@@ -239,7 +287,7 @@ config PSP_EARLY_VGA_IMAGE
 endmenu
 
 config CONSOLE_UART_BASE_ADDRESS
-	depends on (CONSOLE_SERIAL || CONSOLE_SERIAL_RUNTIME) && AMD_SOC_CONSOLE_UART
+	depends on CONSOLE_SERIAL_SUPPORT && AMD_SOC_CONSOLE_UART
 	hex
 	default 0xfedc9000 if UART_FOR_CONSOLE = 0
 	default 0xfedca000 if UART_FOR_CONSOLE = 1

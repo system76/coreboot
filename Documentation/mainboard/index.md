@@ -24,6 +24,8 @@ TravelMate P633 series <acer/travelmate_p633_series.md>
 :maxdepth: 1
 
 pademelon <amd/pademelon/pademelon.md>
+Purico <amd/purico/purico.md>
+Titanite <amd/titanite/titanite.md>
 ```
 
 ## ASRock
@@ -84,6 +86,7 @@ N130WU / N131WU <clevo/n130wu/index.md>
 :maxdepth: 1
 
 Latitude E7240 <dell/e7240.md>
+Precision M4800 <dell/precision_m4800.md>
 OptiPlex 9010 SFF <dell/optiplex_9010.md>
 ```
 
@@ -134,6 +137,9 @@ D41S <foxconn/d41s.md>
 :maxdepth: 1
 
 Laptop 12 13th Gen Intel (Sunflower) <framework/sunflower.md>
+Laptop 12 Intel Core Series 3 (Dahlia) <framework/dahlia.md>
+Laptop 13 11th Gen Intel Core (Tigerlake) <framework/tgl.md>
+Laptop 13 12th/13th Gen Intel <framework/adlrpl.md>
 Laptop 13 Intel Core Ultra Series 1 (Marigold) <framework/marigold.md>
 Laptop 13 Intel Core Ultra Series 3 (Sakura) <framework/sakura.md>
 Laptop 13 Ryzen 7040 Series (Azalea) <framework/azalea/azalea.md>
@@ -225,6 +231,8 @@ vboot <lenovo/vboot.md>
 :maxdepth: 1
 
 X200 / T400 / T500 / X301 / X61 common <lenovo/gm45_gm965_series.md>
+R61 <lenovo/r61.md>
+T61 / T61p <lenovo/t61.md>
 X301 <lenovo/x301.md>
 ```
 
@@ -288,6 +296,7 @@ LT1000 <libretrend/lt1000.md>
 :maxdepth: 1
 
 MS-7707 <msi/ms7707/ms7707.md>
+MS-7D98 <msi/ms7d98/ms7d98.md>
 ```
 
 ## OCP
@@ -350,6 +359,14 @@ FW2B / FW4B <protectli/fw2b_fw4b.md>
 FW6A / FW6B / FW6C <protectli/fw6.md>
 VP2420 <protectli/vp2420.md>
 VP4630 / VP4650 / VP4670 <protectli/vp46xx.md>
+```
+
+## Qotom
+
+```{toctree}
+:maxdepth: 1
+
+Q10821G5-S08 <qotom/q10821g5.md>
 ```
 
 ## Roda

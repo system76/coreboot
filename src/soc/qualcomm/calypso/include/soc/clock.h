@@ -32,7 +32,7 @@
 
 #define QUPV3_WRAP0_CLK_ENA_S(idx)              (13 + idx)
 #define QUPV3_WRAP1_CLK_ENA_S(idx)              (15 + idx)
-#define QUPV3_WRAP2_CLK_ENA_S(idx)              (idx)
+#define QUPV3_WRAP2_CLK_ENA_S(idx)              (idx - 2)
 #define QUPV3_OOB_CLK_ENA_S(idx)                (6 + idx)
 
 #define QUPV3_WRAP2_SE0_CLK_ENA                 30
@@ -287,13 +287,21 @@ struct calypso_lpass_aon_cc {
 	u32 lpass_audio_hm_gdscr;
 	u8 _res2[0xC000 - 0x9094];
 	u32 lpass_hm_collapse_vote_for_q6;
-	u8 _res3[0x13014 - 0xC004];
-	u32 tx_mclk_cbcr;
 	};
 
 check_member(calypso_lpass_aon_cc, lpass_audio_hm_gdscr, 0x9090);
 check_member(calypso_lpass_aon_cc, lpass_hm_collapse_vote_for_q6, 0xc000);
-check_member(calypso_lpass_aon_cc, tx_mclk_cbcr, 0x13014);
+
+/* LPASS AON MX CC register structure */
+struct calypso_lpass_aon_mx_cc {
+	u8 _res1[0x8028];
+	u32 va_mem0_cbcr;
+	u8 _res2[0xA014 - 0x802C];
+	u32 tx_mclk_cbcr;
+};
+
+check_member(calypso_lpass_aon_mx_cc, va_mem0_cbcr, 0x8028);
+check_member(calypso_lpass_aon_mx_cc, tx_mclk_cbcr, 0xA014);
 
 /*
  * PCIE NOC register block
@@ -459,9 +467,7 @@ struct calypso_gcc {
 	u8 _res0[0x27004 - 0x3A];
 	u32 gcc_disp_ahb_cbcr;
 	u32 gcc_disp_hf_axi_cbcr;
-	u8 _res0a[0x28004 - 0x2700C];
-	struct qupv3_clock qup_wrap0_s[8];
-	u8 _res1[0x2C000 - 0x28984];
+	u8 _res1[0x2C000 - 0x2700C];
 	u32 gcc_usb3_phy_sec_bcr;
 	u32 gcc_usb3phy_phy_sec_bcr;
 	u8 _res2[0x2C010 - 0x2C008];
@@ -556,109 +562,111 @@ struct calypso_gcc {
 	u32 gcc_qusb2phy_prim_bcr;
 	u8 _res32[0xAE000 - 0xAD028];
 	u32 gcc_qusb2phy_sec_bcr;
-	u8 _res33[0xB3004 - 0xAE004];
-	struct qupv3_clock qup_wrap1_s[8];
-	u8 _res34[0xB4004 - 0xB3984];
-	struct qupv3_clock qup_wrap2_s[8];
-	u8 _res35[0xB8008 - 0xB4984];
+	u8 _res33[0xB8008 - 0xAE004];
 	u32 pcie_rscc_xo_cbcr;
-	u8 _res36[0xB9048 - 0xB800C];
+	u8 _res34[0xB9048 - 0xB800C];
 	u32 smmu_pcie_qtc_at_cbcr;
-	u8 _res37[0xBA000 - 0xB904C];
+	u8 _res35[0xBA000 - 0xB904C];
 	struct calypso_pcie_noc pcie_noc;
-	u8 _res38a[0xBA4F8 - 0xBA4E8];
+	u8 _res36[0xBA4F8 - 0xBA4E8];
 	u32 pcie_5_cfg_ahb_cbcr;
-	u8 _res38b[0xC3000 - 0xBA4FC];
+	u8 _res37[0xBE000 - 0xBA4FC];
+	u32 gcc_usb3_phy_tert_bcr;
+	u32 gcc_usb3phy_phy_tert_bcr;
+	u8 _res38[0xBE010 - 0xBE008];
+	u32 gcc_usb4_2_dp0_phy_tert_bcr;
+	u8 _res39[0xC3000 - 0xBE014];
 	struct calypso_pcie_5 pcie_5;
-	u8 _res39[0xC5028 - 0xC30D4];
+	u8 _res40[0xC5028 - 0xC30D4];
 	u32 qup_oob_s_ahb_cbcr;
 	u32 qup_oob_core_cbcr;
-	u8 _res40[0xC503C - 0xC5030];
+	u8 _res41[0xC503C - 0xC5030];
 	u32 qup_oob_core_cdivr;
 	u32 qup_oob_core_2x_cbcr;
-	u8 _res41[0xC517C - 0xc5044];
+	u8 _res42[0xC517C - 0xc5044];
 	u32 qup_wrap1_m_ahb_cbcr;
 	u32 qup_wrap1_s_ahb_cbcr;
 	u32 qup_wrap1_core_cbcr;
-	u8 _res42[0xC5194 - 0xC5188];
+	u8 _res43[0xC5194 - 0xC5188];
 	u32 qup_wrap1_core_cdivr;
 	u32 qup_wrap1_core_2x_cbcr;
-	u8 _res43[0xC51A8 - 0xC519C];
+	u8 _res44[0xC51A8 - 0xC519C];
 	struct clock_rcg qup_wrap1_core_2x;
-	u8 _res44[0xC52D4 - 0xC51B0];
+	u8 _res45[0xC52D4 - 0xC51B0];
 	u32 qup_wrap2_m_ahb_cbcr;
 	u32 qup_wrap2_s_ahb_cbcr;
 	u32 qup_wrap2_core_cbcr;
-	u8 _res45[0xC52EC - 0xC52E0];
+	u8 _res46[0xC52EC - 0xC52E0];
 	u32 qup_wrap2_core_cdivr;
 	u32 qup_wrap2_core_2x_cbcr;
-	u8 _res46[0xC5300 - 0xC52F4];
+	u8 _res47[0xC5300 - 0xC52F4];
 	struct clock_rcg qup_wrap2_core_2x;
-	u8 _res47[0xC542C - 0xC5308];
+	u8 _res48[0xC542C - 0xC5308];
 	u32 qup_wrap0_m_ahb_cbcr;
 	u32 qup_wrap0_s_ahb_cbcr;
 	u32 qup_wrap0_core_cbcr;
-	u8 _res48[0xC5444 - 0xC5438];
+	u8 _res49[0xC5444 - 0xC5438];
 	u32 qup_wrap0_core_cdivr;
 	u32 qup_wrap0_core_2x_cbcr;
-	u8 _res49[0xC5458 - 0xC544C];
+	u8 _res50[0xC5458 - 0xC544C];
 	struct clock_rcg qup_wrap0_core_2x;
-	u8 _res50[0xCA000 - 0xC5460];
+	u8 _res51[0xC9000 - 0xC5460];
+	u32 gcc_qusb2phy_tert_bcr;
+	u8 _res52[0xCA000 - 0xC9004];
 	u32 qusb2phy_hs0_mp_bcr;
-	u8 _res51[0xD2004 - 0xCA004];
+	u8 _res53[0xD2004 - 0xCA004];
 	u32 pcie_phy_5_gdscr;
-	u8 _res52[0xD2030 - 0xD2008];
+	u8 _res54[0xD2030 - 0xD2008];
 	u32 pcie_phy_5_aux_cbcr;
-	u8 _res53[0xDB000 - 0xD2034];
+	u8 _res55[0xDB000 - 0xD2034];
 	u32 gcc_usb3_phy_prim_bcr;
 	u32 gcc_usb3phy_phy_prim_bcr;
-	u8 _res54[0xDB010 - 0xDB008];
+	u8 _res56[0xDB010 - 0xDB008];
 	u32 gcc_usb4_0_dp0_phy_prim_bcr;
-	u8 _res55[0xE1000 - 0xDB014];
+	u8 _res57[0xE1000 - 0xDB014];
 	u32 gcc_cfg_noc_usb3_tert_axi_cbcr;
 	u32 gcc_aggre_usb3_tert_axi_cbcr;
-	u8 _res56[0xE100C - 0xE1008];
+	u8 _res58[0xE100C - 0xE1008];
 	u32 gcc_usb30_tert_bcr;
 	u32 gcc_usb30_tert_gdscr;
-	u8 _res57[0xE1024 - 0xE1014];
+	u8 _res59[0xE1024 - 0xE1014];
 	u32 gcc_usb30_tert_master_cbcr;
-	u8 _res58[0xE1034 - 0xE1028];
+	u8 _res60[0xE1034 - 0xE1028];
 	u32 gcc_usb30_tert_sleep_cbcr;
 	u32 gcc_usb30_tert_mock_utmi_cbcr;
 	struct clock_rcg usb30_tert_master_rcg;
-	u8 _res59[0xE1070 - 0xE1044];
+	u8 _res61[0xE1070 - 0xE1044];
 	u32 gcc_usb3_tert_phy_aux_cbcr;
 	u32 gcc_usb3_tert_phy_com_aux_cbcr;
 	u32 gcc_usb3_tert_phy_pipe_cbcr;
 	u32 gcc_usb3_tert_phy_pipe_muxr;
-	u8 _res60[0xE2000 - 0xE1080];
+	u8 _res62[0xE2000 - 0xE1080];
 	u32 gcc_cfg_noc_usb3_sec_axi_cbcr;
 	u32 gcc_aggre_usb3_sec_axi_cbcr;
-	u8 _res61[0xE200C - 0xE2008];
+	u8 _res63[0xE200C - 0xE2008];
 	u32 gcc_usb30_sec_bcr;
 	u32 gcc_usb30_sec_gdscr;
-	u8 _res62[0xE2024 - 0xE2014];
+	u8 _res64[0xE2024 - 0xE2014];
 	u32 gcc_usb30_sec_master_cbcr;
-	u8 _res63[0xE2034 - 0xE2028];
+	u8 _res65[0xE2034 - 0xE2028];
 	u32 gcc_usb30_sec_sleep_cbcr;
 	u32 gcc_usb30_sec_mock_utmi_cbcr;
 	struct clock_rcg usb30_sec_master_rcg;
-	u8 _res64[0xE2070 - 0xE2044];
+	u8 _res66[0xE2070 - 0xE2044];
 	u32 gcc_usb3_sec_phy_aux_cbcr;
 	u32 gcc_usb3_sec_phy_com_aux_cbcr;
 	u32 gcc_usb3_sec_phy_pipe_cbcr;
 	u32 gcc_usb3_sec_phy_pipe_muxr;
-	u8 _res65[0xE6000 - 0xE2080];
+	u8 _res67[0xE6000 - 0xE2080];
 	u32 qusb2phy_hs1_mp_bcr;
-	u8 _res66[0xE7004 - 0xE6004];
+	u8 _res68[0xE7004 - 0xE6004];
 	u32 qup_oob_m_ahb_cbcr;
-	u8 _res67[0xE7014 - 0xE7008];
+	u8 _res69[0xE7014 - 0xE7008];
 	struct qupv3_clock qup_wrap3_s[2];
 };
 
 check_member(calypso_gcc, gcc_disp_ahb_cbcr, 0x27004);
 check_member(calypso_gcc, gcc_disp_hf_axi_cbcr, 0x27008);
-check_member(calypso_gcc, qup_wrap0_s, 0x28004);
 check_member(calypso_gcc, qspi_bcr, 0x50000);
 check_member(calypso_gcc, gcc_usb3_phy_sec_bcr, 0x2C000);
 check_member(calypso_gcc, gcc_usb3phy_phy_sec_bcr, 0x2C004);
@@ -685,6 +693,10 @@ check_member(calypso_gcc, gcc_usb3_mp_phy_pipe_1_cbcr, 0x9A080);
 check_member(calypso_gcc, gcc_qusb2phy_prim_bcr, 0xAD024);
 check_member(calypso_gcc, gcc_qusb2phy_sec_bcr, 0xAE000);
 check_member(calypso_gcc, qusb2phy_hs0_mp_bcr, 0xCA000);
+check_member(calypso_gcc, gcc_usb3_phy_tert_bcr, 0xBE000);
+check_member(calypso_gcc, gcc_usb3phy_phy_tert_bcr, 0xBE004);
+check_member(calypso_gcc, gcc_usb4_2_dp0_phy_tert_bcr, 0xBE010);
+check_member(calypso_gcc, gcc_qusb2phy_tert_bcr, 0xC9000);
 check_member(calypso_gcc, gcc_usb3_phy_prim_bcr, 0xDB000);
 check_member(calypso_gcc, gcc_usb3phy_phy_prim_bcr, 0xDB004);
 check_member(calypso_gcc, gcc_usb4_0_dp0_phy_prim_bcr, 0xDB010);
@@ -714,8 +726,6 @@ check_member(calypso_gcc, apcs_clk_br_en3, 0x62018);
 check_member(calypso_gcc, apcs_clk_br_en4, 0x62020);
 check_member(calypso_gcc, apcs_clk_br_en5, 0x62028);
 check_member(calypso_gcc, apcs_pll_br_en, 0x62040);
-check_member(calypso_gcc, qup_wrap1_s, 0xB3004);
-check_member(calypso_gcc, qup_wrap2_s, 0xB4004);
 check_member(calypso_gcc, pcie_rscc_xo_cbcr, 0xB8008);
 check_member(calypso_gcc, smmu_pcie_qtc_at_cbcr, 0xB9048);
 check_member(calypso_gcc, pcie_noc, 0xBA000);
@@ -737,16 +747,44 @@ check_member(calypso_gcc, pcie_phy_5_aux_cbcr, 0xD2030);
 check_member(calypso_gcc, qup_oob_m_ahb_cbcr, 0xE7004);
 check_member(calypso_gcc, qup_wrap3_s, 0xE7014);
 
-/* Generic QUPV3 wrapper structure - all wrappers have identical layout */
+struct calypso_qupv3_qspi_se_serial {
+	u32 cbcr;
+	u32 sregr;
+	u32 cfg_sregr;
+	u32 cfg2_sregr;
+	u32 cdivr;
+};
+
+struct calypso_qupv3_qspi_rcg {
+	struct clock_rcg_mnd clk;
+	struct clock_rcg_dfsr dfsr_clk;
+};
+
 struct calypso_qupv3_wrap {
 	struct qupv3_clock qupv3_s0;
 	struct qupv3_clock qupv3_s1;
-	struct qupv3_clock_v2 qupv3_s2;
-	struct qupv3_clock_v2 qupv3_s3;
+	struct calypso_qupv3_qspi_se_serial qupv3_s2;
+	struct calypso_qupv3_qspi_se_serial qupv3_s3;
 	struct qupv3_clock qupv3_s4;
 	struct qupv3_clock qupv3_s5;
-	struct qupv3_clock qupv3_s6;
+	struct calypso_qupv3_qspi_se_serial qupv3_s6;
 	struct qupv3_clock qupv3_s7;
+	struct calypso_qupv3_qspi_rcg qupv3_s6_qspi;
+	u32 qupv3_s6_qspi_cbcr;
+	u32 qupv3_s2_qspi_cbcr;
+	struct calypso_qupv3_qspi_rcg qupv3_s2_qspi;
+	u32 qupv3_s3_qspi_cbcr;
+	struct calypso_qupv3_qspi_rcg qupv3_s3_qspi;
+};
+
+struct calypso_qupv3_oob_wrap {
+	struct calypso_qupv3_qspi_se_serial qupv3_s0;
+	struct calypso_qupv3_qspi_se_serial qupv3_s1;
+	u32 tcxo_cbcr;
+	u32 qupv3_s0_qspi_cbcr;
+	struct calypso_qupv3_qspi_rcg qupv3_s0_qspi;
+	struct calypso_qupv3_qspi_rcg qupv3_s1_qspi;
+	u32 qupv3_s1_qspi_cbcr;
 };
 
 enum clk_qup {
@@ -838,7 +876,8 @@ enum clk_lpass {
 	LPASS_CODEC_MEM3_CBCR,
 	LPASS_EXT_MCLK0_CBCR,
 	LPASS_EXT_MCLK1_CBCR,
-	LPASS_TX_MCLK_CBCR,
+	LPASS_AON_MX_CC_TX_MCLK_CBCR,
+	LPASS_AON_MX_CC_VA_MEM0_CBCR,
 	LPASS_TX_MCLK_2X_WSA_CBCR,
 	LPASS_TX_MCLK_WSA_CBCR,
 	LPASS_WSA_MCLK_2X_CBCR,
@@ -889,6 +928,9 @@ enum clk_usb_gdsc {
 	USB30_MP_GDSC,
 	USB3_SS0_PHY_GDSC,
 	USB3_SS1_PHY_GDSC,
+	USB30_PRIM_GDSC,
+	USB30_SEC_GDSC,
+	USB30_TERT_GDSC,
 	MAX_USB_GDSC,
 };
 
@@ -906,9 +948,52 @@ enum clk_usb_mp {
 	USB_CLK_COUNT,
 };
 
+enum clk_usb_prim {
+	USB_PRIM_CFG_NOC_USB_ANOC_AHB_CBCR,
+	USB_PRIM_CFG_NOC_USB_ANOC_SOUTH_AHB_CBCR,
+	USB_PRIM_AGGRE_USB3_PRIM_AXI_CBCR,
+	USB_PRIM_USB30_PRIM_MASTER_CBCR,
+	USB_PRIM_USB30_PRIM_SLEEP_CBCR,
+	USB_PRIM_USB30_PRIM_MOCK_UTMI_CBCR,
+	USB_PRIM_USB3_PRIM_PHY_AUX_CBCR,
+	USB_PRIM_USB3_PRIM_PHY_COM_AUX_CBCR,
+	USB_PRIM_USB3_PRIM_PHY_PIPE_CBCR,
+	USB_PRIM_CFG_NOC_USB3_PRIM_AXI_CBCR,
+	USB_PRIM_CLK_COUNT,
+};
+
+enum clk_usb_sec {
+	USB_SEC_CFG_NOC_USB3_SEC_AXI_CBCR,
+	USB_SEC_AGGRE_USB3_SEC_AXI_CBCR,
+	USB_SEC_USB30_SEC_MASTER_CBCR,
+	USB_SEC_USB30_SEC_SLEEP_CBCR,
+	USB_SEC_USB30_SEC_MOCK_UTMI_CBCR,
+	USB_SEC_USB3_SEC_PHY_AUX_CBCR,
+	USB_SEC_USB3_SEC_PHY_COM_AUX_CBCR,
+	USB_SEC_USB3_SEC_PHY_PIPE_CBCR,
+	USB_SEC_CLK_COUNT,
+};
+
+enum clk_usb_tert {
+	USB_TERT_CFG_NOC_USB3_TERT_AXI_CBCR,
+	USB_TERT_AGGRE_USB3_TERT_AXI_CBCR,
+	USB_TERT_USB30_TERT_MASTER_CBCR,
+	USB_TERT_USB30_TERT_SLEEP_CBCR,
+	USB_TERT_USB30_TERT_MOCK_UTMI_CBCR,
+	USB_TERT_USB3_TERT_PHY_AUX_CBCR,
+	USB_TERT_USB3_TERT_PHY_COM_AUX_CBCR,
+	USB_TERT_USB3_TERT_PHY_PIPE_CBCR,
+	USB_TERT_CFG_NOC_USB_ANOC_AHB_CBCR,
+	USB_TERT_CFG_NOC_USB_ANOC_SOUTH_AHB_CBCR,
+	USB_TERT_CLK_COUNT,
+};
+
 enum clk_pipe_usb {
 	USB3_PHY_PIPE_0,
 	USB3_PHY_PIPE_1,
+	USB3_PRIM_PHY_PIPE,
+	USB3_SEC_PHY_PIPE,
+	USB3_TERT_PHY_PIPE,
 	USB3_PIPE_CLK_COUNT,
 };
 
@@ -921,6 +1006,9 @@ enum clk_usb_phy_src_sel {
 void clock_configure_usb(void);
 enum cb_err clock_enable_usb_gdsc(enum clk_usb_gdsc gdsc_type);
 enum cb_err usb_mp_clock_enable(enum clk_usb_mp clk_type);
+enum cb_err usb_prim_clock_enable(enum clk_usb_prim clk_type);
+enum cb_err usb_sec_clock_enable(enum clk_usb_sec clk_type);
+enum cb_err usb_tert_clock_enable(enum clk_usb_tert clk_type);
 enum cb_err usb_clock_configure_mux(enum clk_pipe_usb clk_type, u32 src_type);
 void usb_mp_clock_reset(enum clk_usb_mp clk_type, bool assert);
 
@@ -931,10 +1019,12 @@ static struct calypso_ncc0_clock *const apss_ncc0 = (void *)NCC0_BASE;
 static struct calypso_qupv3_wrap *const qup_wrap0_clk = (void *)GCC_QUPV3_WRAP0_BASE;
 static struct calypso_qupv3_wrap *const qup_wrap1_clk = (void *)GCC_QUPV3_WRAP1_BASE;
 static struct calypso_qupv3_wrap *const qup_wrap2_clk = (void *)GCC_QUPV3_WRAP2_BASE;
-static struct calypso_qupv3_wrap *const qup_oob_clk = (void *)GCC_QUPV3_OOB_BASE;
+static struct calypso_qupv3_oob_wrap *const qup_oob_clk = (void *)GCC_QUPV3_OOB_BASE;
 
 static struct calypso_lpass_audio_cc *const lpass_audio_cc = (void *)LPASS_AUDIO_CC_PLL_BASE;
 static struct calypso_lpass_aon_cc *const lpass_aon_cc = (void *)LPASS_AON_CC_BASE;
+static struct calypso_lpass_aon_mx_cc *const lpass_aon_mx_cc = (void *)LPASS_AON_MX_CC_BASE;
+
 static struct calypso_lpass_core_gdsc *const lpass_core_gdsc = (void *)LPASS_CORE_GDSC_REG_BASE;
 static struct calypso_disp_pll_clock *const apss_disp_pll0 = (void *)DISP_PLL0_BASE;
 static struct calypso_disp_pll_clock *const apss_disp_pll1 = (void *)DISP_PLL1_BASE;

@@ -9,7 +9,6 @@
 // DTT Power Participant Device Notification
 #define POWER_STATE_CHANGE_NOTIFICATION 0x81
 // DTT OEM variables change notification
-#define EC_OEM_VARIABLE_DATA_MASK	0x7
 #define INT3400_ODVP_CHANGED		0x88
 
 #define ACPI_NOTIFY_CROS_EC_MKBP	0x80
@@ -18,7 +17,7 @@
 #define ACPI_NOTIFY_CROS_EC_S0IX_ENTER	0x01
 #define ACPI_NOTIFY_CROS_EC_S0IX_EXIT	0x02
 
-// Mainboard specific throttle handler
+// DPTF charger participant device
 #ifdef DPTF_ENABLE_CHARGER
 External (\_SB.DPTF.TCHG, DeviceObj)
 #endif
@@ -27,11 +26,13 @@ External (\_SB.DPTF.TCHG, DeviceObj)
 External(\_SB.DPTC, MethodObj)
 #endif
 
+/* Report the lid state to the Intel graphics driver */
+External (\_SB.PCI0.GFX0.GLID, MethodObj)
+External (\_SB.PCI0.GFX0.SLID, MethodObj)
+
 External (\_SB.DPTF.TPWR, DeviceObj)
 
-#ifdef DPTF_ENABLE_OEM_VARIABLES
-External (\_SB.DPTF.ODVP, MethodObj)
-External (\_SB.DPTF.ODGT, MethodObj)
+#ifdef DPTF_FEATURE_DYNAMIC_THERMAL_TABLE_SWITCH
 External (\_SB.DPTF.ODUP, MethodObj)
 #endif
 
@@ -151,10 +152,10 @@ Device (EC0)
 			ENS0 = 1	// notify EC: entering S0ix (ENTER_CS)
 			/* Let EC settle before proceeding, same as vendor firmware */
 			Sleep (0xD2)
-			Notify (^CREC, ACPI_NOTIFY_CROS_EC_S0IX_ENTER)
+			Notify (\_SB.CREC, ACPI_NOTIFY_CROS_EC_S0IX_ENTER)
 		} Else {
 			RES0 = 1	// notify EC: resuming from S0ix (RESUME_CS)
-			Notify (^CREC, ACPI_NOTIFY_CROS_EC_S0IX_EXIT)
+			Notify (\_SB.CREC, ACPI_NOTIFY_CROS_EC_S0IX_EXIT)
 		}
 	}
 
@@ -220,6 +221,16 @@ Device (EC0)
 		Return (ECMD)
 	}
 
+	/* Update the AMD DPTC thermal settings for the current device mode */
+	Method (DPTU, 0, NotSerialized)
+	{
+#if CONFIG(SOC_AMD_COMMON_BLOCK_ACPI_DPTC)
+		If (CondRefOf (\_SB.DPTC)) {
+			\_SB.DPTC ()
+		}
+#endif
+	}
+
 	Method (_REG, 2, NotSerialized)
 	{
 #ifdef EC_FRAMEWORK_ACPI_SHARED_MEM_IO
@@ -247,15 +258,13 @@ Device (EC0)
 		\LIDS = LIDS
 #endif
 
-#if CONFIG(SOC_AMD_COMMON_BLOCK_ACPI_DPTC)
-		/*
-		 * Per the device mode (clamshell or tablet) to initialize
-		 * the thermal setting on OS startup.
-		 */
-		If (CondRefOf (\_SB.DPTC)) {
-			\_SB.DPTC()
+		/* Initialize the lid state for the graphics driver */
+		If (CondRefOf (\_SB.PCI0.GFX0.SLID)) {
+			\_SB.PCI0.GFX0.SLID (LIDS)
 		}
-#endif
+
+		/* Initialize the thermal settings for the current device mode */
+		DPTU ()
 
 #ifdef DPTF_FEATURE_DYNAMIC_THERMAL_TABLE_SWITCH
 		\_SB.DPTF.ODUP(0, STTB)
@@ -280,30 +289,30 @@ Device (EC0)
 	/* Read requested temperature and check against EC error values */
 	Method (TSRD, 1, Serialized)
 	{
-		Local0 = \_SB.PCI0.LPCB.EC0.TINS (Arg0)
+		Local0 = ^TINS (Arg0)
 
 		/* Check for sensor not calibrated */
-		If (Local0 == \_SB.PCI0.LPCB.EC0.TNCA) {
+		If (Local0 == ^TNCA) {
 			Return (0)
 		}
 
 		/* Check for sensor not present */
-		If (Local0 == \_SB.PCI0.LPCB.EC0.TNPR) {
+		If (Local0 == ^TNPR) {
 			Return (0)
 		}
 
 		/* Check for sensor not powered */
-		If (Local0 == \_SB.PCI0.LPCB.EC0.TNOP) {
+		If (Local0 == ^TNOP) {
 			Return (0)
 		}
 
 		/* Check for sensor bad reading */
-		If (Local0 == \_SB.PCI0.LPCB.EC0.TBAD) {
+		If (Local0 == ^TBAD) {
 			Return (0)
 		}
 
 		/* Adjust by offset to get Kelvin */
-		Local0 += \_SB.PCI0.LPCB.EC0.TOFS
+		Local0 += ^TOFS
 
 		/* Convert to 1/10 Kelvin */
 		Local0 *= 10
@@ -315,33 +324,33 @@ Device (EC0)
 	Method (_Q01, 0, NotSerialized)
 	{
 		Printf ("EC: LID CLOSE")
-#if CONFIG(SOC_AMD_COMMON_BLOCK_ACPI_DPTC)
-		If (CondRefOf (\_SB.DPTC)) {
-			\_SB.DPTC()
-		}
-#endif
+		DPTU ()
 #ifdef EC_ENABLE_LID_SWITCH
 		Notify (LID0, 0x80)
 #else
 		\LIDS = LIDS
 #endif
+		/* Tell the graphics driver too, Windows doesn't use _LID */
+		If (CondRefOf (\_SB.PCI0.GFX0.GLID)) {
+			\_SB.PCI0.GFX0.GLID (LIDS)
+		}
 	}
 
 	// Lid Open Event
 	Method (_Q02, 0, NotSerialized)
 	{
 		Printf ("EC: LID OPEN")
-#if CONFIG(SOC_AMD_COMMON_BLOCK_ACPI_DPTC)
-		If (CondRefOf (\_SB.DPTC)) {
-			\_SB.DPTC()
-		}
-#endif
-		Notify (CREC, 0x2)
+		DPTU ()
+		Notify (\_SB.CREC, 0x2)
 #ifdef EC_ENABLE_LID_SWITCH
 		Notify (LID0, 0x80)
 #else
 		\LIDS = LIDS
 #endif
+		/* Tell the graphics driver too, Windows doesn't use _LID */
+		If (CondRefOf (\_SB.PCI0.GFX0.GLID)) {
+			\_SB.PCI0.GFX0.GLID (LIDS)
+		}
 	}
 
 	// Power Button
@@ -353,10 +362,9 @@ Device (EC0)
 #endif
 	}
 
-	// AC Connected
-	Method (_Q04, 0, NotSerialized)
+	/* Update and notify the AC adapter state */
+	Method (ACUP, 0, NotSerialized)
 	{
-		Printf ("EC: AC CONNECTED")
 		\PWRS = ACEX
 		Notify (AC, 0x80)
 #ifdef DPTF_ENABLE_CHARGER
@@ -373,24 +381,18 @@ Device (EC0)
 		\PNOT ()
 	}
 
+	// AC Connected
+	Method (_Q04, 0, NotSerialized)
+	{
+		Printf ("EC: AC CONNECTED")
+		ACUP ()
+	}
+
 	// AC Disconnected
 	Method (_Q05, 0, NotSerialized)
 	{
 		Printf ("EC: AC DISCONNECTED")
-		\PWRS = ACEX
-		Notify (AC, 0x80)
-#ifdef DPTF_ENABLE_CHARGER
-		If (CondRefOf (\_SB.DPTF.TCHG)) {
-			Notify (\_SB.DPTF.TCHG, 0x80)
-		}
-#endif
-		/*
-		 * Call PNOT (Platform Notify) to inform platform code
-		 * about the current battery state. This handles all cases,
-		 * the battery transitioning into and out of having critically
-		 * low charge.
-		 */
-		\PNOT ()
+		ACUP ()
 	}
 
 	// Battery Low Event
@@ -437,7 +439,7 @@ Device (EC0)
 	Method (_Q0D, 0, NotSerialized)
 	{
 		Printf ("EC: KEY PRESSED")
-		Notify (CREC, 0x2)
+		Notify (\_SB.CREC, 0x2)
 	}
 
 	// Thermal Shutdown Imminent
@@ -454,30 +456,28 @@ Device (EC0)
 		Notify (BAT0, 0x80)
 	}
 
+#ifdef EC_ENABLE_THROTTLING_HANDLER
 	// Throttle Start
 	Method (_Q12, 0, NotSerialized)
 	{
-#ifdef EC_ENABLE_THROTTLING_HANDLER
 		Printf ("EC: THROTTLE START")
 		\_TZ.THRT (1)
-#endif
 	}
 
 	// Throttle Stop
 	Method (_Q13, 0, NotSerialized)
 	{
-#ifdef EC_ENABLE_THROTTLING_HANDLER
 		Printf ("EC: THROTTLE STOP")
 		\_TZ.THRT (0)
-#endif
 	}
+#endif
 
 #ifdef EC_ENABLE_PD_MCU_DEVICE
 	// PD event
 	Method (_Q16, 0, NotSerialized)
 	{
 		Printf ("EC: GOT PD EVENT")
-		Notify (\_SB.PCI0.LPCB.EC0.CREC.ECPD, 0x80)
+		Notify (\_SB.CREC.ECPD, 0x80)
 		If (CondRefOf (\_SB.DPTF.TPWR)) {
 			Notify (\_SB.DPTF.TPWR, POWER_STATE_CHANGE_NOTIFICATION)
 		}
@@ -508,14 +508,14 @@ Device (EC0)
 	Method (_Q18, 0, NotSerialized)
 	{
 		Printf ("EC: PANIC")
-		Notify (CREC, ACPI_NOTIFY_CROS_EC_PANIC)
+		Notify (\_SB.CREC, ACPI_NOTIFY_CROS_EC_PANIC)
 	}
 
 	// MKBP interrupt.
 	Method (_Q1B, 0, NotSerialized)
 	{
 		Printf ("EC: MKBP")
-		Notify (CREC, ACPI_NOTIFY_CROS_EC_MKBP)
+		Notify (\_SB.CREC, ACPI_NOTIFY_CROS_EC_MKBP)
 	}
 
 #ifdef EC_ENABLE_PD_MCU_DEVICE
@@ -523,7 +523,7 @@ Device (EC0)
 	Method (_Q1C, 0, NotSerialized)
 	{
 		Printf ("EC: USB MUX")
-		Notify (\_SB.PCI0.LPCB.EC0.CREC.ECPD, 0x80)
+		Notify (\_SB.CREC.ECPD, 0x80)
 	}
 #endif
 
@@ -531,12 +531,12 @@ Device (EC0)
 	Method (_Q1D, 0, NotSerialized)
 	{
 		Printf ("EC: TABLET mode switch Event")
-		Notify (CREC, 0x2)
+		Notify (\_SB.CREC, 0x2)
 #ifdef EC_ENABLE_MULTIPLE_DPTF_PROFILES
 		\_SB.DPTF.TPET()
 #endif
 #ifdef EC_ENABLE_TBMC_DEVICE
-		Notify (^CREC.TBMC, 0x80)
+		Notify (\_SB.CREC.TBMC, 0x80)
 #endif
 #if CONFIG(EC_CHROMEEC_USE_VENDOR_TABLET_CONTROLS)
 #if CONFIG(SOC_INTEL_COMMON)
@@ -550,22 +550,14 @@ Device (EC0)
 		Notify (VGBI, 0x81)
 #endif
 #endif
-#if CONFIG(SOC_AMD_COMMON_BLOCK_ACPI_DPTC)
-		If (CondRefOf (\_SB.DPTC)) {
-			\_SB.DPTC()
-		}
-#endif
+		DPTU ()
 	}
 
 	// Body Detect Change Event
 	Method (_Q21, 0, NotSerialized)
 	{
 		Printf ("EC: Body Detect Change Event")
-#if CONFIG(SOC_AMD_COMMON_BLOCK_ACPI_DPTC)
-		If (CondRefOf (\_SB.DPTC)) {
-			\_SB.DPTC()
-		}
-#endif
+		DPTU ()
 
 #ifdef DPTF_FEATURE_DYNAMIC_THERMAL_TABLE_SWITCH
 		\_SB.DPTF.ODUP(0, STTB)
@@ -581,11 +573,12 @@ Device (EC0)
 	Mutex (PATM, 1)
 
 	/*
-	 * Set Aux Trip Point 0
+	 * Set Aux Trip Point
 	 *   Arg0 = Temp Sensor ID
 	 *   Arg1 = Value to set
+	 *   Arg2 = Commit value
 	 */
-	Method (PAT0, 2, Serialized)
+	Method (PATS, 3, Serialized)
 	{
 		If (Acquire (^PATM, 1000)) {
 			Return (0)
@@ -600,11 +593,21 @@ Device (EC0)
 		/* Adjust by EC temperature offset */
 		^PATT = Local1 - ^TOFS
 
-		/* Set commit value with SELECT=0 and ENABLE=1 */
-		^PATC = 0x02
+		^PATC = Arg2
 
 		Release (^PATM)
 		Return (1)
+	}
+
+	/*
+	 * Set Aux Trip Point 0
+	 *   Arg0 = Temp Sensor ID
+	 *   Arg1 = Value to set
+	 */
+	Method (PAT0, 2, NotSerialized)
+	{
+		/* Commit value with SELECT=0 and ENABLE=1 */
+		Return (PATS (Arg0, Arg1, 0x02))
 	}
 
 	/*
@@ -612,26 +615,10 @@ Device (EC0)
 	 *   Arg0 = Temp Sensor ID
 	 *   Arg1 = Value to set
 	 */
-	Method (PAT1, 2, Serialized)
+	Method (PAT1, 2, NotSerialized)
 	{
-		If (Acquire (^PATM, 1000)) {
-			Return (0)
-		}
-
-		/* Set sensor ID */
-		^PATI = ToInteger (Arg0)
-
-		/* Temperature is passed in 1/10 Kelvin */
-		Local1 = ToInteger (Arg1) / 10
-
-		/* Adjust by EC temperature offset */
-		^PATT = Local1 - ^TOFS
-
-		/* Set commit value with SELECT=1 and ENABLE=1 */
-		^PATC = 0x03
-
-		Release (^PATM)
-		Return (1)
+		/* Commit value with SELECT=1 and ENABLE=1 */
+		Return (PATS (Arg0, Arg1, 0x03))
 	}
 
 	/* Disable Aux Trip Points
@@ -661,12 +648,7 @@ Device (EC0)
 	 */
 	Method (_Q09, 0, NotSerialized)
 	{
-
-#if CONFIG(SOC_AMD_COMMON_BLOCK_ACPI_DPTC)
-		If (CondRefOf (\_SB.DPTC)) {
-			\_SB.DPTC()
-		}
-#endif
+		DPTU ()
 		If (!Acquire (^PATM, 1000)) {
 			/* Read sensor ID for event */
 			Local0 = ^PATI
@@ -747,13 +729,20 @@ Device (EC0)
 
 	#include "ac.asl"
 	#include "battery.asl"
-	#include "cros_ec.asl"
+	/*
+	 * CREC may declare an APIC interrupt, which Windows cannot assign to a
+	 * device below the LPC (ISA) bridge, so place it at \_SB instead.
+	 */
+	Scope (\_SB)
+	{
+		#include "cros_ec.asl"
+	}
 
 #ifdef EC_ENABLE_ALS_DEVICE
 	#include "als.asl"
 #endif
 
-#ifdef EC_ENABLE_KEYBOARD_BACKLIGHT
+#if CONFIG(EC_GOOGLE_CHROMEEC_KEYBOARD_BACKLIGHT)
 	#include "keyboard_backlight.asl"
 #endif
 

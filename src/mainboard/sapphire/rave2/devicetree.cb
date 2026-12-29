@@ -5,8 +5,16 @@ chip soc/amd/glinda
 	register "common_config.espi_config" = "{
 		.std_io_decode_bitmap = ESPI_DECODE_IO_0x80_EN | ESPI_DECODE_IO_0X60_0X64_EN,
 		.generic_io_range[0] = {
-			.base = 0x3f8,
+			.base = 0x2e,
+			.size = 2,
+		},
+		.generic_io_range[1] = {
+			.base = 0x290,
 			.size = 8,
+		},
+		.generic_io_range[2] = {
+			.base = 0x2a0,
+			.size = 0x20,
 		},
 		.io_mode = ESPI_IO_MODE_QUAD,
 		.op_freq_mhz = ESPI_OP_FREQ_33_MHZ,
@@ -32,6 +40,9 @@ chip soc/amd/glinda
 	register "i2c_pad[3].rx_level" = "I2C_PAD_RX_1_8V"
 
 	register "s0ix_enable" = "true"
+
+	# ACP: NAU88C22 codec via I2S/TDM (analog mics, external 12.288 MHz MCLK)
+	register "common_config.acp_config.acp_pin_cfg" = "ACP_PINS_I2S"
 
 	# TODO: verify PSPP policy in hardware
 	register "pspp_policy" = "DXIO_PSPP_DISABLED"
@@ -93,6 +104,7 @@ chip soc/amd/glinda
 					end
 				end
 			end
+			device ref acp on end # Audio Processor (ACP)
 			device ref mp2 on end # Sensor Fusion Hub (MP2)
 		end
 
@@ -186,11 +198,103 @@ chip soc/amd/glinda
 				end
 			end
 		end
+
+		device ref lpc_bridge on
+			chip superio/common
+				device pnp 2e.0 on		# SIO config base -> ACPI SSDT
+					chip superio/nuvoton/nct5525d
+						register "systin_type" = "NCT5525D_SENSOR_DIODE_CURRENT"	# 2N3904
+						register "cputin_type" = "NCT5525D_SENSOR_DIODE_CURRENT"	# CPU thermal diode
+						register "auxtin_type" = "NCT5525D_SENSOR_DIODE_CURRENT"	# 2N3904
+						# Pins 39/40 as TSIC/TSID for SB-TSI
+						register "tsi_pins" = "true"
+						register "tsi_agent0_enable" = "true"
+						# Pins 46/48 as GP63/GP64, GP64 is SYSFAN_SEL of the NCT3947S
+						register "pins_46_48" = "NCT5525D_PINS_46_48_GPIO"
+						register "gpio[0]" = "{ .pin = NCT5525D_GP64, .mode = NCT5525D_GPIO_OUTPUT_HIGH,
+									.push_pull = true }"	# SYSFAN_SEL high: PWM mode
+						register "gpio[1]" = "{ .pin = NCT5525D_GP63, .mode = NCT5525D_GPIO_INPUT }"
+						# System fan follows SYSTIN
+						register "sysfan" = "{
+							.mode = NCT5525D_FAN_SMART_FAN_IV,
+							.output = NCT5525D_FAN_OUT_PWM_OPEN_DRAIN,
+							.source = NCT5525D_TEMP_SYSTIN,
+							.temp = { 35, 45, 55, 65 },
+							.curve_duty = { 0x4d, 0x80, 0xb3, 0xff },	/* 30%, 50%, 70%, 100% */
+							.stop_duty_en = true,
+							.stop_duty = 0x4d,
+							.step_up_time = 5,		/* 0.5 s */
+							.step_down_time = 10,		/* 1 s */
+							.crit_temp = 75,
+						}"
+						# CPU fan follows CPUTIN
+						register "cpufan" = "{
+							.mode = NCT5525D_FAN_SMART_FAN_IV,
+							.source = NCT5525D_TEMP_CPUTIN,
+							.temp = { 55, 60, 65, 70 },
+							.curve_duty = { 0x4d, 0x80, 0xb3, 0xff },	/* 30%, 50%, 70%, 100% */
+							.stop_duty_en = true,
+							.stop_duty = 0x4d,
+							.step_up_time = 1,		/* 0.1 s */
+							.step_down_time = 3,		/* 0.3 s */
+							.crit_temp = 80,
+						}"
+						device pnp 2e.2 off end		# UART A, active at 0x3f8 by default
+						device pnp 2e.b on		# HW monitor, Front Panel LED
+							io 0x60 = 0x0290
+							io 0x62 = 0x02a0	# SMBus master for SB-TSI
+						end
+					end
+				end
+			end
+		end
 	end
 
+	# I2C0/1: Versal connections (ignored for now)
+	device ref i2c_0 on end
+	device ref i2c_1 on end
+	device ref i2c_2 on
+		# Temperature sensor
+		chip drivers/i2c/generic
+			register "hid" = "ACPI_DT_NAMESPACE_HID"
+			register "desc" = ""Temperature Sensor""
+			register "uid" = "0"
+			register "compat_string" = ""ti,tmp432""
+			device i2c 0x4c on end
+		end
+	end
+	device ref i2c_3 on
+		chip drivers/i2c/generic
+			register "hid" = ""NVTN2023""
+			register "cid" = ""NVTN2022""
+			register "desc" = ""NAU88C22 Audio Codec""
+			register "uid" = "0"
+			register "compat_string" = ""nuvoton,nau88c22""
+			register "property_count" = "5"
+			register "property_list[0].type" = "ACPI_DP_TYPE_STRING"
+			register "property_list[0].name" = ""audio-format""
+			register "property_list[0].string" = ""i2s""
+			register "property_list[1].type" = "ACPI_DP_TYPE_INTEGER"
+			register "property_list[1].name" = ""mclk-frequency""
+			register "property_list[1].integer" = "12288000"
+			register "property_list[2].type" = "ACPI_DP_TYPE_INTEGER"
+			register "property_list[2].name" = ""bitclock-master""
+			register "property_list[2].integer" = "0"
+			register "property_list[3].type" = "ACPI_DP_TYPE_INTEGER"
+			register "property_list[3].name" = ""frame-master""
+			register "property_list[3].integer" = "0"
+			register "property_list[4].type" = "ACPI_DP_TYPE_STRING"
+			register "property_list[4].name" = ""model""
+			register "property_list[4].string" = ""AMD-V4000-NAU88C22""
+			device i2c 0x1a on end
+		end
+	end
 	device ref uart_0 on end # UART0 - debug header J7
 
 	chip drivers/amd/ftpm
 		device mmio 0xfd2108d0 on end
 	end
+
+	# ADAU1860 audio codec companion controller
+	device ref hid2 on end
 end

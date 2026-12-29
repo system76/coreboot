@@ -12,6 +12,20 @@ config QC_COMMON_QUPV3_2
 	help
 	  Selected by chipsets that has QUPv3 HW Version 2.
 
+config QC_COMMON_QUPV3_HW_V4_2
+	bool
+	select QC_COMMON_QUPV3_2
+	default n
+	help
+	  Selected by chipsets with QUPv3 HW Version MAJOR=4, MINOR=2
+
+config QC_COMMON_QUPV3_CUSTOM_DFSR_CLK
+	bool
+	help
+	  Selected by chipsets whose QUPv3 SE clock registers do not follow
+	  the uniform gcc->qup_wrap*_s[] array layout and therefore provide
+	  their own clock_get_qup_dfsr() implementation.
+
 config QMP_PHY_2X2_1X4
 	bool
 	default n
@@ -133,6 +147,17 @@ config QC_SANITIZE_MEMCHIP_INFO
 
 	  If unsure, say N.
 
+config QC_MEMCHIP_CALCULATE_ENTRIES_DYNAMICALLY
+	bool
+	default n
+	help
+	  When enabled, coreboot derives info->num_entries dynamically from the
+	  table entry buffer size (te->size) before process_mem_chip_information()
+	  filters out unpopulated MEM_CHIP_UNDEFINED entries.
+
+	  Workaround for QcLib builds that under-report
+	  mem_chip_info->num_entries (e.g., reporting 8 instead of 16).
+
 config QC_MEMCHIP_INFO_ON_RERUN
 	bool
 	help
@@ -171,5 +196,25 @@ config SOC_QUALCOMM_SPLIT_AOP_CBFS
 	  for AOP firmware and metadata (`aop`, `aop_meta`, `aop_cfg`,
 	  `aop_devcfg_meta`). This saves flash space in the RO region while
 	  avoiding decompression overhead during normal RW boot.
+
+config QC_DELTA_DCB_ENABLE
+	bool
+	default n
+	help
+	  Enable loading of DELTA_DCB blob for QCLib.
+
+config QC_HYP_AC_CFG_PRERAM
+	bool
+	default n
+	help
+	  When enabled, hyp_ac_config is a configuration image which will be loaded
+	  during the ROM stage of system execution.
+
+config QC_SOCCP_ENABLE
+	bool
+	default n
+	help
+	  When enabled, soccp and soccp_dtb is a configuration image which will be loaded
+	  during the ROM stage of system execution.
 
 endif

@@ -72,7 +72,7 @@ void uart_init(unsigned int idx)
 	/*requires 16 clock pulses to sample 1 bit of data */
 	uart_freq = baud_rate * 16;
 
-	div = DIV_ROUND_CLOSEST(SRC_XO_HZ, uart_freq);
+	div = DIV_ROUND_CLOSEST(clock_configure_qup_uart(idx), uart_freq);
 	write32(&regs->geni_ser_m_clk_cfg, (div << 4) | 1);
 	write32(&regs->geni_ser_s_clk_cfg, (div << 4) | 1);
 
@@ -143,7 +143,7 @@ uintptr_t uart_platform_base(unsigned int idx)
 enum cb_err fill_lb_serial(struct lb_serial *serial)
 {
 	serial->type = LB_SERIAL_TYPE_MEMORY_MAPPED;
-	serial->baseaddr = (uint32_t)uart_platform_base(CONFIG_UART_FOR_CONSOLE);
+	lb_serial_set_baseaddr(serial, uart_platform_base(CONFIG_UART_FOR_CONSOLE));
 	serial->baud = get_uart_baudrate();
 	serial->regwidth = 4;
 	serial->input_hertz = SRC_XO_HZ;

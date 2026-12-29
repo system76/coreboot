@@ -34,23 +34,8 @@
 
 #define D31F0_PMBASE         0x40
 #define D31F0_ACPI_CNTL      0x44
-#define D31F0_GPIO_BASE      0x48
 #define D31F0_GPIO_CNTL      0x4c
-#define D31F0_PIRQA_ROUT     0x60
-#define D31F0_PIRQB_ROUT     0x61
-#define D31F0_PIRQC_ROUT     0x62
-#define D31F0_PIRQD_ROUT     0x63
 #define D31F0_SERIRQ_CNTL    0x64
-#define D31F0_PIRQE_ROUT     0x68
-#define D31F0_PIRQF_ROUT     0x69
-#define D31F0_PIRQG_ROUT     0x6a
-#define D31F0_PIRQH_ROUT     0x6b
-#define D31F0_LPC_IODEC      0x80
-#define D31F0_LPC_EN         0x82
-#define D31F0_GEN1_DEC       0x84
-#define D31F0_GEN2_DEC       0x88
-#define D31F0_GEN3_DEC       0x8c
-#define D31F0_GEN4_DEC       0x90
 #define D31F0_GEN_PMCON_1    0xa0
 #define D31F0_GEN_PMCON_2    0xa2
 #define D31F0_GEN_PMCON_3    0xa4
@@ -265,6 +250,7 @@
 #define RCBA_HPTC 0x3404   /* HPET Configuration */
 #define RCBA_GCS  0x3410   /* General Control and Status */
 #define RCBA_BUC  0x3414   /* Backed Up Control */
+#define RCBA_SPI_VSCC 0x30e1 /* SPIBAR (0x3020) + 0xc1 */
 #define RCBA_FD   0x3418   /* Function Disable */
 #define RCBA_CG   0x341c   /* Clock Gating */
 #define RCBA_FDSW 0x3420   /* Function Disable SUS Well */
@@ -353,12 +339,6 @@
 #define DEFAULT_TCOBASE (DEFAULT_PMBASE + 0x60)
 
 /* ================================================================== */
-/* MMIO Base Addresses                                                */
-/* ================================================================== */
-
-#define RCBA_BASE 0xfed1c000
-
-/* ================================================================== */
 /* GPIO Register Offsets (from GPIO I/O base)                         */
 /* ================================================================== */
 
@@ -434,17 +414,6 @@ static inline int lpc_is_mobile(const uint16_t devid)
 	return (devid == PCI_DID_INTEL_82801HBM_LPC) || (devid == PCI_DID_INTEL_82801HEM_LPC);
 }
 #define LPC_IS_MOBILE(dev) lpc_is_mobile(pci_read_config16(dev, PCI_DEVICE_ID))
-
-/* ================================================================== */
-/* RCBA MMIO access helpers                                           */
-/* ================================================================== */
-
-#define rcba_read8(reg)        read8p(RCBA_BASE + (reg))
-#define rcba_read16(reg)       read16p(RCBA_BASE + (reg))
-#define rcba_read32(reg)       read32p(RCBA_BASE + (reg))
-#define rcba_write8(reg, val)  write8p(RCBA_BASE + (reg), (val))
-#define rcba_write16(reg, val) write16p(RCBA_BASE + (reg), (val))
-#define rcba_write32(reg, val) write32p(RCBA_BASE + (reg), (val))
 
 /* ================================================================== */
 /* Function Prototypes                                                */

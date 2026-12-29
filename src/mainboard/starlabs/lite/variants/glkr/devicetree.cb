@@ -21,6 +21,7 @@ chip soc/intel/apollolake
 	register "hdaudio_clk_gate_enable"	= "1"
 	register "hdaudio_pwr_gate_enable"	= "1"
 	register "hdaudio_bios_config_lockdown"	= "1"
+	register "disable_audio_dsp"		= "1"
 
 	register "pnp_settings"			= "PNP_PERF_POWER"
 
@@ -143,7 +144,7 @@ chip soc/intel/apollolake
 						register "type"			= "UPC_TYPE_INTERNAL"
 						register "is_intel_bluetooth"	= "1"
 						register "group"		= "ACPI_PLD_GROUP(0, 4)"
-						device ref usb2_port7 on end
+						device ref usb2_port9 on end
 					end
 
 					chip drivers/usb/acpi

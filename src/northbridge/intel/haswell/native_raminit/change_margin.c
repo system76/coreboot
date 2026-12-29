@@ -62,7 +62,7 @@ void update_rxt(
 		printk(BIOS_ERR, "%s: Overflow for subfield %u: %d ---> %d\n",
 			__func__, subfield, value, new_value);
 	}
-	mchbar_write32(RX_TRAIN_ch_r_b(channel, rank, byte), rxt.raw);
+	mchbar_write32(RX_TRAIN_RANK(channel, rank, byte), rxt.raw);
 	download_regfile(ctrl, channel, false, rank, REG_FILE_USE_RANK, byte, true, false);
 }
 
@@ -108,8 +108,66 @@ void update_txt(
 		printk(BIOS_ERR, "%s: Overflow for subfield %u: %d ---> %d\n",
 			__func__, subfield, value, new_value);
 	}
-	mchbar_write32(TX_TRAIN_ch_r_b(channel, rank, byte), txt.raw);
+	mchbar_write32(TX_TRAIN_RANK(channel, rank, byte), txt.raw);
 	download_regfile(ctrl, channel, false, rank, REG_FILE_USE_RANK, byte, false, true);
+}
+
+static uint32_t get_vref_done_bit(const enum dimm_vref_type vref_type)
+{
+	switch (vref_type) {
+	case VREF_DQ_CH0:
+		return (union ddr_data_vref_adjust_reg) { .ch0_slow_bw = 1 }.raw;
+	case VREF_DQ_CH1:
+		return (union ddr_data_vref_adjust_reg) { .ch1_slow_bw = 1 }.raw;
+	case VREF_CA:
+		return (union ddr_data_vref_adjust_reg) { .ca_slow_bw = 1 }.raw;
+	default:
+		die("Invalid Vref type %u\n", vref_type);
+	}
+}
+
+void update_vref_and_wait(
+	struct sysinfo *ctrl,
+	const enum dimm_vref_type vref_type,
+	const bool update_ctrl,
+	const int32_t offset,
+	const bool skip_wait)
+{
+	const uint32_t done_bit = get_vref_done_bit(vref_type);
+	const int32_t o_offset = ctrl->dimm_vref.raw[vref_type];
+
+	const int32_t new_offset = clamp_s32(MIN_VREF, offset + o_offset, MAX_VREF);
+	if (update_ctrl)
+		ctrl->dimm_vref.raw[vref_type] = new_offset;
+
+	/* Use CH1 byte 7 */
+	const uint16_t vref_reg = ddrio_offset(ctrl, DDRIO_VREF_ADJUST, 1, 7);
+	union ddr_data_vref_adjust_reg ddr_vref_adjust = {
+		.raw = mchbar_read32(vref_reg),
+	};
+	switch (vref_type) {
+	case VREF_DQ_CH0:
+		ddr_vref_adjust.vref_dq_ch0_ctrl = new_offset;
+		break;
+	case VREF_DQ_CH1:
+		ddr_vref_adjust.vref_dq_ch1_ctrl = new_offset;
+		break;
+	case VREF_CA:
+		ddr_vref_adjust.vref_ca_ctrl = new_offset;
+		break;
+	}
+	mchbar_write32(vref_reg, ddr_vref_adjust.raw);
+
+	/* Wait for Vref to settle (note: CA Vref takes longer to settle) */
+	if (!skip_wait) {
+		struct stopwatch timer;
+		stopwatch_init_usecs_expire(&timer, 50);
+		do {
+			if (mchbar_read32(vref_reg) & done_bit)
+				return;
+		} while (!stopwatch_expired(&timer));
+		printk(BIOS_WARNING, "Vref circuit %u failed to converge\n", vref_type);
+	}
 }
 
 void download_regfile(
@@ -122,16 +180,15 @@ void download_regfile(
 	const bool read_rf_rd,
 	const bool read_rf_wr)
 {
-	union reut_seq_base_addr_reg reut_seq_base_addr;
+	uint16_t seq_reg = 0;
 	switch (regfile) {
 	case REG_FILE_USE_START:
-		reut_seq_base_addr.raw = mchbar_read64(REUT_ch_SEQ_ADDR_START(channel));
+		seq_reg = REUT_ch_SEQ_ADDR_START(channel);
 		break;
 	case REG_FILE_USE_CURRENT:
-		reut_seq_base_addr.raw = mchbar_read64(REUT_ch_SEQ_ADDR_CURRENT(channel));
+		seq_reg = REUT_ch_SEQ_ADDR_CURRENT(channel);
 		break;
 	case REG_FILE_USE_RANK:
-		reut_seq_base_addr.raw = 0;
 		if (rank >= NUM_SLOTRANKS)
 			die("%s: bad rank %u\n", __func__, rank);
 		break;
@@ -139,12 +196,15 @@ void download_regfile(
 		die("%s: Invalid regfile param %u\n", __func__, regfile);
 	}
 	uint8_t phys_rank = rank;
-	if (reut_seq_base_addr.raw != 0) {
+	if (seq_reg != 0) {
+		const union reut_seq_base_addr_reg reut_seq_base_addr = {
+			.raw = mchbar_read64(seq_reg),
+		};
 		/* Map REUT logical rank to physical rank */
 		const uint32_t log_to_phys = mchbar_read32(REUT_ch_RANK_LOG_TO_PHYS(channel));
 		phys_rank = log_to_phys >> (reut_seq_base_addr.rank_addr * 4) & 0x3;
 	}
-	uint32_t reg = multicast ? DDR_DATA_ch_CONTROL_0(channel) : DQ_CONTROL_0(channel, byte);
+	const uint16_t reg = ddrio_offset(ctrl, DDRIO_CTRL_0, channel, multicast ? 0xff : byte);
 	union ddr_data_control_0_reg ddr_data_control_0 = {
 		.raw = mchbar_read32(reg),
 	};
@@ -154,53 +214,8 @@ void download_regfile(
 	mchbar_write32(reg, ddr_data_control_0.raw);
 }
 
-static void update_data_offset_train(
-	struct sysinfo *ctrl,
-	const uint8_t param,
-	const uint8_t en_multicast,
-	const uint8_t channel_in,
-	const uint8_t rank,
-	const uint8_t byte_in,
-	const bool update_ctrl,
-	const enum regfile_mode regfile,
-	const uint32_t value)
-{
-	bool is_rd = false;
-	bool is_wr = false;
-	switch (param) {
-	case RdT:
-	case RdV:
-	case RcvEna:
-		is_rd = true;
-		break;
-	case WrT:
-	case WrDqsT:
-		is_wr = true;
-		break;
-	default:
-		die("%s: Invalid margin parameter %u\n", __func__, param);
-	}
-	if (en_multicast) {
-		mchbar_write32(DDR_DATA_OFFSET_TRAIN, value);
-		for (uint8_t channel = 0; channel < NUM_CHANNELS; channel++) {
-			if (!does_ch_exist(ctrl, channel))
-				continue;
-
-			download_regfile(ctrl, channel, true, rank, regfile, 0, is_rd, is_wr);
-			if (update_ctrl) {
-				for (uint8_t byte = 0; byte < ctrl->lanes; byte++)
-					ctrl->data_offset_train[channel][byte] = value;
-			}
-		}
-	} else {
-		mchbar_write32(DDR_DATA_OFFSET_TRAIN_ch_b(channel_in, byte_in), value);
-		download_regfile(ctrl, channel_in, false, rank, regfile, byte_in, is_rd, is_wr);
-		if (update_ctrl)
-			ctrl->data_offset_train[channel_in][byte_in] = value;
-	}
-}
-
 static uint16_t get_per_bit_reg(
+	const struct sysinfo *ctrl,
 	const enum margin_parameter param,
 	const bool multicast,
 	const uint8_t channel,
@@ -212,20 +227,26 @@ static uint16_t get_per_bit_reg(
 		if (multicast) {
 			return DDR_DATA_RX_PER_BIT_RANK(rank);
 		} else {
-			return RX_PER_BIT(channel, rank, byte);
+			return RX_PER_BIT_RANK(channel, rank, byte);
 		}
 	case WrTBit:
 		if (multicast) {
 			return DDR_DATA_TX_PER_BIT_RANK(rank);
 		} else {
-			return TX_PER_BIT(channel, rank, byte);
+			return TX_PER_BIT_RANK(channel, rank, byte);
 		}
 	case RdVBit:
-		/** TODO: Broadwell has per-rank RX_OFFSET_VDQ registers **/
+		/** Broadwell has per-rank RX_OFFSET_VDQ registers **/
 		if (multicast) {
-			return DDR_DATA_RX_OFFSET_VDQ;
+			if (ctrl->bdw)
+				return DDR_DATA_RX_OFFSET_VDQ_BDW(rank);
+			else
+				return DDR_DATA_RX_OFFSET_VDQ_HSW;
 		} else {
-			return RX_OFFSET_VDQ(channel, byte);
+			if (ctrl->bdw)
+				return RX_OFFSET_VDQ_BDW(channel, rank, byte);
+			else
+				return RX_OFFSET_VDQ_HSW(channel, byte);
 		}
 	default:
 		die("%s: Invalid margin parameter %d\n", __func__, param);
@@ -262,7 +283,7 @@ static void change_per_bit_margin(
 	struct sysinfo *ctrl,
 	const enum margin_parameter param,
 	const bool multicast,
-	const uint8_t in_channel,
+	const uint8_t channel_in,
 	const uint8_t rank,
 	const uint8_t in_byte,
 	const bool update_ctrl,
@@ -271,7 +292,7 @@ static void change_per_bit_margin(
 {
 	const bool is_rd = param == RdTBit || param == RdVBit;
 	const bool is_wr = param == WrTBit;
-	const uint16_t reg = get_per_bit_reg(param, multicast, in_channel, rank, in_byte);
+	const uint16_t reg = get_per_bit_reg(ctrl, param, multicast, channel_in, rank, in_byte);
 	mchbar_write32(reg, value);
 	if (multicast) {
 		for (uint8_t channel = 0; channel < NUM_CHANNELS; channel++) {
@@ -287,11 +308,57 @@ static void change_per_bit_margin(
 			}
 		}
 	} else {
-		download_regfile(ctrl, in_channel, false, rank, regfile, in_byte, is_rd, is_wr);
+		download_regfile(ctrl, channel_in, false, rank, regfile, in_byte, is_rd, is_wr);
 		if (!update_ctrl)
 			return;
 
-		update_per_bit_margin(ctrl, param, in_channel, rank, in_byte, value);
+		update_per_bit_margin(ctrl, param, channel_in, rank, in_byte, value);
+	}
+}
+
+static void update_data_offset_train(
+	struct sysinfo *ctrl,
+	const uint8_t param,
+	const uint8_t en_multicast,
+	const uint8_t channel_in,
+	const uint8_t rank,
+	const uint8_t byte_in,
+	const bool update_ctrl,
+	const enum regfile_mode regfile,
+	const uint32_t value)
+{
+	bool is_rd = false;
+	bool is_wr = false;
+	switch (param) {
+	case RdT:
+	case RdV:
+	case RcvEna:
+		is_rd = true;
+		break;
+	case WrT:
+	case WrDqsT:
+		is_wr = true;
+		break;
+	default:
+		die("%s: Invalid margin parameter %u\n", __func__, param);
+	}
+	if (en_multicast) {
+		ddrio_write(ctrl, DDRIO_OFFSET_TRAIN, 0xff, 0xff, value);
+		for (uint8_t channel = 0; channel < NUM_CHANNELS; channel++) {
+			if (!does_ch_exist(ctrl, channel))
+				continue;
+
+			download_regfile(ctrl, channel, true, rank, regfile, 0, is_rd, is_wr);
+			if (update_ctrl) {
+				for (uint8_t byte = 0; byte < ctrl->lanes; byte++)
+					ctrl->ch[channel].offset_train[byte].raw = value;
+			}
+		}
+	} else {
+		ddrio_write(ctrl, DDRIO_OFFSET_TRAIN, channel_in, byte_in, value);
+		download_regfile(ctrl, channel_in, false, rank, regfile, byte_in, is_rd, is_wr);
+		if (update_ctrl)
+			ctrl->ch[channel_in].offset_train[byte_in].raw = value;
 	}
 }
 
@@ -343,7 +410,7 @@ void change_margin(
 	const int32_t v0 = clamp_s32(-max_value, value0, max_value);
 
 	union ddr_data_offset_train_reg ddr_data_offset_train = {
-		.raw = en_multicast ? 0 : ctrl->data_offset_train[channel][byte],
+		.raw = en_multicast ? 0 : ctrl->ch[channel].offset_train[byte].raw,
 	};
 	bool update_offset_train = false;
 	switch (param) {
@@ -365,6 +432,21 @@ void change_margin(
 		break;
 	case RdV:
 		ddr_data_offset_train.vref = v0;
+		update_offset_train = true;
+		break;
+	case WrV:
+		for (uint8_t cur_ch = 0; cur_ch < NUM_CHANNELS; cur_ch++) {
+			if (!does_ch_exist(ctrl, cur_ch))
+				continue;
+
+			const bool skip_wait = false;
+			if (en_multicast || cur_ch == channel)
+				update_vref_and_wait(ctrl, cur_ch, update_ctrl, v0, skip_wait);
+		}
+		break;
+	case WrLevel:
+		ddr_data_offset_train.tx_dq  = v0;
+		ddr_data_offset_train.tx_dqs = v0;
 		update_offset_train = true;
 		break;
 	default:
@@ -395,11 +477,26 @@ void change_1d_margin_multicast(
 	change_margin(ctrl, param, value0, true, 0, rank, 0, update_ctrl, regfile);
 }
 
+static void update_data_static_legs(struct sysinfo *ctrl, bool dis_odt_static, bool update_ctrl)
+{
+	for (uint8_t channel = 0; channel < NUM_CHANNELS; channel++) {
+		if (!does_ch_exist(ctrl, channel)) {
+			continue;
+		}
+		union ddr_data_control_0_reg data_control_0 = ctrl->ch[channel].dq_ctrl_0;
+		data_control_0.disable_odt_static = dis_odt_static;
+		ddrio_write(ctrl, DDRIO_CTRL_0, channel, 0xff, data_control_0.raw);
+		if (update_ctrl) {
+			ctrl->ch[channel].dq_ctrl_0 = data_control_0;
+		}
+	}
+}
+
 uint32_t update_comp_global_offset(
 	struct sysinfo *ctrl,
 	const enum global_comp_offset param,
 	const int32_t offset,
-	const uint8_t update_ctrl)
+	const bool update_ctrl)
 {
 	union ddr_comp_ctl_0_reg ddr_comp_ctl_0 = ctrl->comp_ctl_0;
 	union ddr_comp_ctl_1_reg ddr_comp_ctl_1 = ctrl->comp_ctl_1;
@@ -434,17 +531,8 @@ uint32_t update_comp_global_offset(
 		ddr_comp_ctl_1.clk_scomp = offset;
 		break;
 	case DisOdtStatic:
-		ctrl->comp_ctl_0.disable_odt_static = !!offset;
-		for (uint8_t channel = 0; channel < NUM_CHANNELS; channel++) {
-			union ddr_data_control_0_reg data_control_0 = {
-				.raw = ctrl->dq_control_0[channel],
-			};
-			data_control_0.disable_odt_static = !!offset;
-			mchbar_write32(DDR_DATA_ch_CONTROL_0(channel), data_control_0.raw);
-			if (update_ctrl) {
-				ctrl->dq_control_0[channel] = data_control_0.raw;
-			}
-		}
+		ddr_comp_ctl_0.disable_odt_static = !!offset;
+		update_data_static_legs(ctrl, !!offset, update_ctrl);
 		break;
 	default:
 		die("%s: Invalid global comp offset %d\n", __func__, param);
@@ -462,24 +550,12 @@ uint32_t update_comp_global_offset(
 	const uint8_t rcomp_odt_up = ddr_data_comp_1.rcomp_odt_up;
 	/* Check if we are close to saturation and try changing the static legs */
 	if (param == RdOdt && (rcomp_odt_up < 16 || rcomp_odt_up > 48)) {
-		const bool dis_odt_static = rcomp_odt_up < 16;
+		ddr_comp_ctl_0.disable_odt_static = rcomp_odt_up < 16;
 
 		/* Host always needs to be up-to-date with the static leg state */
-		ddr_comp_ctl_0.disable_odt_static = dis_odt_static;
-		for (uint8_t channel = 0; channel < NUM_CHANNELS; channel++) {
-			if (!does_ch_exist(ctrl, channel))
-				continue;
-
-			union ddr_data_control_0_reg data_control_0 = {
-				.raw = ctrl->dq_control_0[channel],
-			};
-			data_control_0.disable_odt_static = dis_odt_static;
-			mchbar_write32(DDR_DATA_ch_CONTROL_0(channel),
-					data_control_0.raw);
-			ctrl->dq_control_0[channel] = data_control_0.raw;
-		}
+		update_data_static_legs(ctrl, ddr_comp_ctl_0.disable_odt_static, true);
+		ctrl->comp_ctl_0.disable_odt_static = ddr_comp_ctl_0.disable_odt_static;
 		mchbar_write32(DDR_COMP_CTL_0, ddr_comp_ctl_0.raw);
-		ctrl->comp_ctl_0.disable_odt_static = dis_odt_static;
 		force_rcomp_and_wait_us(8);
 	}
 	switch (param) {
@@ -542,8 +618,6 @@ static bool is_cpu_comp(const enum opt_param optparam)
 	}
 }
 
-static const uint8_t odt_map[6] = {0, 120, 60, 40, 30, 20};
-
 void update_opt_param_offset(
 	struct sysinfo *ctrl,
 	const uint8_t channel,
@@ -554,9 +628,10 @@ void update_opt_param_offset(
 	const bool update_ctrl)
 {
 	const uint8_t rankmask = ranks_in & ctrl->rankmap[channel];
-	union ddr_data_offset_comp_reg data_offset_comp = ctrl->data_offset_comp[channel][byte];
+	struct channel_data *ch = &ctrl->ch[channel];
+	union ddr_data_offset_comp_reg data_offset_comp = ch->offset_comp[byte];
 	if (optparam == OptDefault) {
-		mchbar_write32(DDR_DATA_OFFSET_COMP_ch_b(channel, byte), data_offset_comp.raw);
+		ddrio_write(ctrl, DDRIO_OFFSET_COMP, channel, byte, data_offset_comp.raw);
 		for (uint8_t rank = 0; rank < NUM_SLOTRANKS; rank++) {
 			if (!rank_in_mask(rank, rankmask)) {
 				continue;
@@ -564,7 +639,7 @@ void update_opt_param_offset(
 			update_rxt(ctrl, channel, rank, byte, RXT_RESTORE, 0);
 			update_txt(ctrl, channel, rank, byte, TXT_RESTORE, 0);
 		}
-		mchbar_write32(DQ_CONTROL_1(channel, byte), ctrl->dq_control_1[channel][byte]);
+		ddrio_write(ctrl, DDRIO_CTRL_1, channel, byte, ch->dq_ctrl_1[byte].raw);
 		return;
 	}
 	if (is_cpu_comp(optparam)) {
@@ -585,9 +660,9 @@ void update_opt_param_offset(
 		} else if (optparam == OptSComp) {
 			data_offset_comp.slew_rate = off;
 		}
-		mchbar_write32(DDR_DATA_OFFSET_COMP_ch_b(channel, byte), data_offset_comp.raw);
+		ddrio_write(ctrl, DDRIO_OFFSET_COMP, channel, byte, data_offset_comp.raw);
 		if (update_ctrl) {
-			ctrl->data_offset_comp[channel][byte] = data_offset_comp;
+			ch->offset_comp[byte] = data_offset_comp;
 		}
 		union ddr_scram_misc_control_reg misc_control = ctrl->misc_control_0;
 		misc_control.force_comp_update = 1;
@@ -638,69 +713,84 @@ void update_opt_param_offset(
 		 * Mapping: 0: 0.44   1: 0.66   2: 0.88   3: 1.00
 		 *          4: 1.33   5: 1.66   6: 2.00   7: 2.33
 		 */
-		union ddr_data_control_1_reg data_control_1 = {
-			.raw = ctrl->dq_control_1[channel][byte],
-		};
+		union ddr_data_control_1_reg data_control_1 = ch->dq_ctrl_1[byte];
 		data_control_1.rx_bias_ctl = clamp_s16(0, off_in, 7);
-		mchbar_write32(DQ_CONTROL_1(channel, byte), data_control_1.raw);
+		ddrio_write(ctrl, DDRIO_CTRL_1, channel, byte, data_control_1.raw);
 		if (update_ctrl) {
-			ctrl->dq_control_1[channel][byte] = data_control_1.raw;
+			ch->dq_ctrl_1[byte] = data_control_1;
 		}
 	}
 	if (optparam == OptDimmRon) {
-		if (ctrl->lpddr) {
+		if (ctrl->lpddr)
 			die("%s: LPDDR3 support missing\n", __func__);
-		}
+
 		/* DIMM Ron: 240/6, 240/7 Ohms */
-		const uint16_t ron = !!off_in << 1;
+		uint8_t index_ron = off_in;
+		if (index_ron > 1) {
+			printk(BIOS_ERR, "C%u Ron idx %u is too big\n", channel, index_ron);
+			index_ron = 1;
+		}
 		for (uint8_t rank = 0; rank < NUM_SLOTRANKS; rank++) {
-			if (!rank_in_mask(rank, rankmask)) {
+			if (!rank_in_mask(rank, rankmask))
 				continue;
-			}
-			const uint16_t mr1reg = (ctrl->mr1[channel][rank] & ~BIT(1)) | ron;
-			reut_issue_mrs(ctrl, channel, BIT(rank), 1, mr1reg);
-			if (update_ctrl) {
-				ctrl->mr1[channel][rank] = mr1reg;
-			}
+
+			union ddr3_mr_1 mr1reg = {
+				.raw = ctrl->mr1[channel][rank],
+			};
+			mr1reg.od_impedance_ctl = index_ron; /* 1:1 index-to-value mapping */
+			reut_issue_mrs(ctrl, channel, BIT(rank), 1, mr1reg.raw);
+			if (update_ctrl)
+				ctrl->mr1[channel][rank] = mr1reg.raw;
 		}
 	}
 	if (optparam == OptDimmOdt || optparam == OptDimmOdtWr) {
-		if (ctrl->lpddr) {
+		if (ctrl->lpddr)
 			die("%s: LPDDR3 support missing\n", __func__);
+
+		/* Rtt values sorted by power usage, ascending */
+		const uint16_t rtt_wr_map[] = {0, 120, 60};
+		const uint8_t rtt_nom_map[] = {0, 120, 60, 40, 30, 20};
+
+		/* RttWr */
+		uint8_t index_wr = off_in;
+		if (optparam == OptDimmOdt)
+			index_wr >>= 4;
+
+		if (index_wr >= ARRAY_SIZE(rtt_wr_map)) {
+			printk(BIOS_ERR, "C%u RttWr idx %u is too big\n", channel, index_wr);
+			index_wr = ARRAY_SIZE(rtt_wr_map) - 1;
 		}
-		const uint16_t rtt_wr_mrs_encoding[] = { 0, 2, 1 };
-		const uint16_t rtt_wr_mask = BIT(10) | BIT(9);
+
+		/* RttNom */
+		uint8_t index_nom = off_in & 0xf;
+		if (index_nom >= ARRAY_SIZE(rtt_nom_map)) {
+			printk(BIOS_ERR, "C%u RttNom idx %u is too big\n", channel, index_nom);
+			index_nom = ARRAY_SIZE(rtt_nom_map) - 1;
+		}
 		for (uint8_t rank = 0; rank < NUM_SLOTRANKS; rank++) {
-			if (!rank_in_mask(rank, rankmask)) {
+			if (!rank_in_mask(rank, rankmask))
 				continue;
-			}
-			uint8_t index = off_in;
-			if (optparam == OptDimmOdt) {
-				index >>= 4;
-			}
-			index = MIN(index, 2);
-			const uint16_t rtt_wr = rtt_wr_mrs_encoding[index] << 9;
-			uint16_t mr2reg = (ctrl->mr2[channel][rank] & ~rtt_wr_mask) | rtt_wr;
-			reut_issue_mrs(ctrl, channel, BIT(rank), 2, mr2reg);
-			if (update_ctrl) {
-				ctrl->mr2[channel][rank] = mr2reg;
-			}
-			if (optparam == OptDimmOdtWr) {
+
+			/* RttWr */
+			union ddr3_mr_2 mr2reg = {
+				.raw = ctrl->mr2[channel][rank],
+			};
+			ddr3_update_rtt_wr(&mr2reg.raw, rtt_wr_map[index_wr]);
+			reut_issue_mrs(ctrl, channel, BIT(rank), 2, mr2reg.raw);
+			if (update_ctrl)
+				ctrl->mr2[channel][rank] = mr2reg.raw;
+
+			if (optparam == OptDimmOdtWr)
 				continue;
-			}
-			index = off_in;
-			index &= 0xf;
-			if (index >= ARRAY_SIZE(odt_map)) {
-				printk(BIOS_ERR, "C%uR%u RTT NOM idx %u is too large\n",
-					channel, rank, index);
-				index = ARRAY_SIZE(odt_map) - 1;
-			}
-			const uint16_t rtt_nom = encode_ddr3_rttnom(odt_map[index]);
-			uint16_t mr1reg = (ctrl->mr1[channel][rank] & ~RTTNOM_MASK) | rtt_nom;
-			reut_issue_mrs(ctrl, channel, BIT(rank), 1, mr1reg);
-			if (update_ctrl) {
-				ctrl->mr1[channel][rank] = mr1reg;
-			}
+
+			/* RttNom */
+			union ddr3_mr_1 mr1reg = {
+				.raw = ctrl->mr1[channel][rank],
+			};
+			ddr3_update_rtt_nom(&mr1reg.raw, rtt_nom_map[index_nom]);
+			reut_issue_mrs(ctrl, channel, BIT(rank), 1, mr1reg.raw);
+			if (update_ctrl)
+				ctrl->mr1[channel][rank] = mr1reg.raw;
 		}
 	}
 }

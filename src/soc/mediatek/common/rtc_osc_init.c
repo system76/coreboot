@@ -11,7 +11,7 @@ u16 rtc_get_frequency_meter(u16 val, u16 measure_src, u16 window_size)
 	if (!rtc_clrset_trigger(RTC_BBPU, 0, RTC_BBPU_KEY | RTC_BBPU_RELOAD))
 		return 0;
 
-	rtc_read(RTC_OSC32CON, &osc32con);
+	osc32con = rtc_read(RTC_OSC32CON);
 	if (!rtc_xosc_write((osc32con & ~RTC_XOSCCALI_MASK) |
 			    (val & RTC_XOSCCALI_MASK)))
 		return 0;
@@ -38,6 +38,33 @@ static u16 get_freq_meter(u16 step)
 	return cache[step];
 }
 
+/*
+ * A calibrated trim code reads within a few counts of the window (one step is
+ * about 15-25 counts). A larger distance means the search went wrong, e.g.
+ * because the frequency meter returned 0 at some steps.
+ */
+#define RTC_FQMTR_MAX_DIFF	32
+
+/* Scan the steps upwards and return the first one in the window, or the closest. */
+static u16 rtc_eosc_cali_scan(u16 fallback)
+{
+	u16 step, val, diff, best = fallback, best_diff = UINT16_MAX;
+
+	for (step = RTC_XOSCCALI_START; step <= RTC_XOSCCALI_END; step++) {
+		val = get_freq_meter(step);
+		if (IS_FQMTR_IN_WINDOW(val))
+			return step;
+		if (!val)
+			continue;
+		diff = ABS(val - RTC_FQMTR_LOW_BASE);
+		if (diff < best_diff) {
+			best_diff = diff;
+			best = step;
+		}
+	}
+	return best;
+}
+
 /* 32k clock calibration */
 u16 rtc_eosc_cali(void)
 {
@@ -48,11 +75,11 @@ u16 rtc_eosc_cali(void)
 	u16 right = RTC_XOSCCALI_END;
 	u16 last_cali = 0;
 
-	rtc_read(PMIC_RG_FQMTR_CKSEL, &cksel);
+	cksel = rtc_read(PMIC_RG_FQMTR_CKSEL);
 	cksel &= ~PMIC_FQMTR_CKSEL_MASK;
 	/* select EOSC_32 as fixed clock */
 	rtc_write(PMIC_RG_FQMTR_CKSEL, cksel | PMIC_FQMTR_FIX_CLK_EOSC_32K);
-	rtc_read(PMIC_RG_FQMTR_CKSEL, &cksel);
+	cksel = rtc_read(PMIC_RG_FQMTR_CKSEL);
 	rtc_info("PMIC_RG_FQMTR_CKSEL=%#x\n", cksel);
 
 	/*
@@ -60,7 +87,7 @@ u16 rtc_eosc_cali(void)
 	 * If ambient temperature/aging has not shifted EOSC32 outside target bounds,
 	 * return immediately after a single frequency check (~1.5 ms).
 	 */
-	rtc_read(RTC_OSC32CON, &last_cali);
+	last_cali = rtc_read(RTC_OSC32CON);
 	last_cali &= RTC_XOSCCALI_MASK;
 	val = get_freq_meter(last_cali);
 	rtc_info("Last cali XOSC=%d, val=%d (target window [%d, %d])\n",
@@ -128,6 +155,11 @@ u16 rtc_eosc_cali(void)
 	rtc_info("Binary search exhausted: left step=%d (diff=%d),\n"
 		 "  middle step=%d, right step=%d (diff=%d), chosen step=%d\n",
 		 left, diff_left, middle, right, diff_right, chosen);
+
+	if (MIN(diff_left, diff_right) > RTC_FQMTR_MAX_DIFF) {
+		chosen = rtc_eosc_cali_scan(chosen);
+		rtc_info("Full scan chosen step=%d\n", chosen);
+	}
 	return chosen;
 }
 
@@ -138,7 +170,7 @@ void rtc_osc_init(void)
 	/* enable 32K export */
 	rtc_gpio_init();
 	/* calibrate eosc32 for powerdown clock */
-	rtc_read(RTC_OSC32CON, &osc32con);
+	osc32con = rtc_read(RTC_OSC32CON);
 	rtc_info("osc32con val = %#x\n", osc32con);
 	osc32con &= ~RTC_XOSCCALI_MASK;
 	osc32con |= rtc_eosc_cali() & RTC_XOSCCALI_MASK;

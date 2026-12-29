@@ -16,7 +16,10 @@
 #include <sys/io.h>
 #endif
 #if (defined(__MACH__) && defined(__APPLE__))
-/* DirectHW is available here: https://www.coreboot.org/DirectHW */
+/*
+ * DirectHW is available here:
+ * https://web.archive.org/web/20220121010417/https://www.coreboot.org/DirectHW
+ */
 #define __DARWIN__
 #include <DirectHW/DirectHW.h>
 #endif
@@ -216,6 +219,14 @@ static inline uint32_t inl(unsigned port)
 #define PCI_DEVICE_ID_INTEL_HM370		0xa30d
 #define PCI_DEVICE_ID_INTEL_CM246		0xa30e
 
+#define PCI_DEVICE_ID_INTEL_H470		0x0684
+#define PCI_DEVICE_ID_INTEL_Z490		0x0685
+#define PCI_DEVICE_ID_INTEL_Q470		0x0687
+#define PCI_DEVICE_ID_INTEL_QM480		0x068c
+#define PCI_DEVICE_ID_INTEL_HM470		0x068d
+#define PCI_DEVICE_ID_INTEL_WM490		0x068e
+#define PCI_DEVICE_ID_INTEL_W480		0x0697
+
 #define PCI_DEVICE_ID_INTEL_Q570		0x4384
 #define PCI_DEVICE_ID_INTEL_Z590		0x4385
 #define PCI_DEVICE_ID_INTEL_H570		0x4386
@@ -224,8 +235,6 @@ static inline uint32_t inl(unsigned port)
 #define PCI_DEVICE_ID_INTEL_WM590		0x4389
 #define PCI_DEVICE_ID_INTEL_QM580		0x438a
 #define PCI_DEVICE_ID_INTEL_HM570		0x438b
-#define PCI_DEVICE_ID_INTEL_Q470		0x0687
-#define PCI_DEVICE_ID_INTEL_HM470		0x068d
 #define PCI_DEVICE_ID_INTEL_C252		0x438c
 #define PCI_DEVICE_ID_INTEL_C256		0x438d
 #define PCI_DEVICE_ID_INTEL_W580		0x438f

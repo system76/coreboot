@@ -63,7 +63,7 @@ enum {
 	 FROM_BCD_OP		= 0x28,
 	 TO_BCD_OP		= 0x29,
 	 UNLOAD_OP		= 0x2A,
-	 REVISON_OP		= 0x30,
+	 REVISION_OP		= 0x30,
 	 DEBUG_OP		= 0x31,
 	 FATAL_OP		= 0x32,
 	 TIMER_OP		= 0x33,
@@ -266,14 +266,16 @@ enum acpi_resource_subtype {
 /* macro for ACPI Table 6.51 Bus Number Range Resource Flag (Resource Type = 2) */
 #define BUS_NUM_RANGE_RESOURCE_FLAG		0x0 // reserved
 
-/* General Flags for WORD Address Space Descriptor Definition  (ACPI Table 6.47, byte 4)*/
+/* General Flags for Extended Address Space Descriptor (ACPI 6.5 Table 6.48, byte 4).
+ * Bit 0 is ignored in the Word, DWord and QWord Address Space Descriptors.
+ */
 #define ADDR_SPACE_GENERAL_FLAG_MAX_FIXED	(0x1 << 3)
 #define ADDR_SPACE_GENERAL_FLAG_MAX_NOT_FIXED	0x0
 #define ADDR_SPACE_GENERAL_FLAG_MIN_FIXED	(0x1 << 2)
 #define ADDR_SPACE_GENERAL_FLAG_MIN_NOT_FIXED	0x0
 #define ADDR_SPACE_GENERAL_FLAG_DEC_SUB		(0x1 << 1)
 #define ADDR_SPACE_GENERAL_FLAG_DEC_POS		0x0
-#define ADDR_SPACE_GENERAL_FLAG_CONSUMER	0x10
+#define ADDR_SPACE_GENERAL_FLAG_CONSUMER	0x1
 #define ADDR_SPACE_GENERAL_FLAG_PRODUCER	0x0
 
 struct opregion {
@@ -375,7 +377,23 @@ void acpigen_write_len_f(void);
 void acpigen_pop_len(void);
 void acpigen_set_current(char *curr);
 char *acpigen_get_current(void);
-char *acpigen_write_package(int nr_el);
+/* The descriptor is valid until acpigen_pop_len() closes this package.
+ * Start deferred counts at their initial value; count updates grow the encoding
+ * only when necessary. Only update a count while its package is the current
+ * length context.
+ */
+struct acpigen_package {
+	uint8_t *op;
+	unsigned int width;
+};
+
+struct acpigen_package acpigen_write_package(uint32_t nr_el);
+void acpigen_package_add_count(struct acpigen_package *package, uint32_t increment);
+static inline void acpigen_increment_package_count(struct acpigen_package *package)
+{
+	acpigen_package_add_count(package, 1);
+}
+
 __always_inline void acpigen_write_package_end(void)
 {
 	acpigen_pop_len();
@@ -461,6 +479,11 @@ __always_inline void acpigen_write_processor_end(void)
 }
 void acpigen_write_processor_device(unsigned int cpu_index);
 __always_inline void acpigen_write_processor_device_end(void)
+{
+	acpigen_pop_len();
+}
+void acpigen_write_processor_container(const char *name, const unsigned int uid);
+__always_inline void acpigen_write_processor_container_end(void)
 {
 	acpigen_pop_len();
 }

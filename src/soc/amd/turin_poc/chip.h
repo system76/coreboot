@@ -7,6 +7,7 @@
 #include <amdblocks/i2c.h>
 #include <drivers/i2c/designware/dw_i2c.h>
 #include <soc/iomap.h>
+#include <soc/usb.h>
 #include <types.h>
 
 #define MAX_DOMAINS	8
@@ -49,15 +50,17 @@ struct soc_usb_config {
 		uint8_t raw;
 	} usb3_force_gen1;
 	bool usb31_phy_enable;
-	struct usb31_phy_settings usb31_phy[2];
+	struct usb31_phy_settings usb31_phy[TURIN_USB_PORTS_PER_SOCKET];
 	bool s1_usb31_phy_enable;
-	struct usb31_phy_settings s1_usb31_phy[2];
+	struct usb31_phy_settings s1_usb31_phy[TURIN_USB_PORTS_PER_SOCKET];
 };
 
 struct soc_amd_turin_poc_config {
 	struct soc_amd_common_config common_config;
 
 	u8 i2c_scl_reset;
+	/* Firmware-owned controllers retain power even with OS device nodes disabled. */
+	u8 firmware_i2c_mask; /* Bit N selects I2C controller N. */
 	struct dw_i2c_bus_config i2c[I2C_CTRLR_COUNT];
 
 	struct soc_usb_config usb;

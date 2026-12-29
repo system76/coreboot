@@ -17,7 +17,7 @@ Method (BTSW, 1)
 	If (Arg0 >= BTCN) {
 		Return (1)
 	}
-	\_SB.PCI0.LPCB.EC0.BTID = Arg0
+	^BTID = Arg0
 	Local0 = 5      // Timeout 5 msec
 	While (BTIX != Arg0)
 	{
@@ -47,7 +47,7 @@ Method (BSTA, 1, Serialized)
 		Return (0)
 	}
 
-	If (~BTSW (Arg0) & BTEX) {
+	If (!BTSW (Arg0) && BTEX) {
 		Local0 = 0x1F
 	} Else {
 		Local0 = 0x0F
@@ -193,46 +193,6 @@ Method(BRSX, 1, Serialized)
 	Return (Local0)
 }
 
-// _BIF implementation.
-//   Arg0 = battery index
-//   Arg1 = PBIF
-Method (BBIF, 2, Serialized)
-{
-	If (Acquire (^BATM, 1000)) {
-		Return (Arg1)
-	}
-
-	If (BTSW (Arg0)) {
-		Release (^BATM)
-		Return (Arg1)
-	}
-	// Last Full Charge Capacity
-	Arg1[2] = BTDF
-
-	// Design Voltage
-	Arg1[4] = BTDV
-
-	// Design Capacity
-	Local0 = BTDA
-	Arg1[1] = Local0
-
-	// Design Capacity of Warning
-	Local2 = Local0 * DWRN / 100
-	Arg1[5] = Local2
-
-	// Design Capacity of Low
-	Local2 = Local0 * DLOW / 100
-	Arg1[6] = Local2
-
-	// Get battery info from mainboard
-	Arg1[9] = BRSX (1)
-	Arg1[10] = BRSX (2)
-	Arg1[12] = BRSX (3)
-
-	Release (^BATM)
-	Return (Arg1)
-}
-
 // _BIX implementation.
 //   Arg0 = battery index
 //   Arg1 = PBIX
@@ -276,12 +236,31 @@ Method (BBIX, 2, Serialized)
 	Return (Arg1)
 }
 
+// _BIF implementation, derived from the _BIX data.
+//   Arg0 = battery index
+//   Arg1 = PBIF
+//   Arg2 = PBIX
+Method (BBIF, 3, Serialized)
+{
+	Local0 = BBIX (Arg0, Arg2)
+
+	Arg1[1] = DeRefOf (Local0[2])	// Design Capacity
+	Arg1[2] = DeRefOf (Local0[3])	// Last Full Charge Capacity
+	Arg1[4] = DeRefOf (Local0[5])	// Design Voltage
+	Arg1[5] = DeRefOf (Local0[6])	// Design Capacity of Warning
+	Arg1[6] = DeRefOf (Local0[7])	// Design Capacity of Low
+	Arg1[9] = DeRefOf (Local0[16])	// Model Number
+	Arg1[10] = DeRefOf (Local0[17])	// Serial Number
+	Arg1[12] = DeRefOf (Local0[19])	// OEM Information
+
+	Return (Arg1)
+}
+
 // _BST implementation.
 //   Arg0 = battery index
 //   Arg1 = PBST
 //   Arg2 = BSTP
-//   Arg3 = BFWK
-Method (BBST, 4, Serialized)
+Method (BBST, 3, Serialized)
 {
 	If (Acquire (^BATM, 1000)) {
 		Return (Arg1)
@@ -340,7 +319,10 @@ Method (BBST, 4, Serialized)
 	// 2: BATTERY REMAINING CAPACITY
 	//
 	Local1 = BTRA
-	If (Arg3 && ACEX && !(BFDC && BFCG)) {
+#if CONFIG(EC_GOOGLE_CHROMEEC_NEEDS_BATTERY_WORKAROUND)
+	// Workaround for full battery status on older boards
+	// lacking EC compensation.
+	If (ACEX && !(BFDC && BFCG)) {
 		// On AC power and battery is neither charging
 		// nor discharging.  Linux expects a full battery
 		// to report same capacity as last full charge.
@@ -354,6 +336,7 @@ Method (BBST, 4, Serialized)
 			Local1 = Local2
 		}
 	}
+#endif
 	Arg1[2] = Local1
 
 	//
@@ -365,184 +348,14 @@ Method (BBST, 4, Serialized)
 	Return (Arg1)
 }
 
-Device (BAT0)
-{
-	Name (_HID, EISAID ("PNP0C0A"))
-	Name (_UID, 1)
-	Name (_PCL, Package () { \_SB })
-
-	Name (PBIF, Package () {
-		0x00000001,  // 0x00: Power Unit: mAh
-		0xFFFFFFFF,  // 0x01: Design Capacity
-		0xFFFFFFFF,  // 0x02: Last Full Charge Capacity
-		0x00000001,  // 0x03: Battery Technology: Rechargeable
-		0xFFFFFFFF,  // 0x04: Design Voltage
-		0x00000003,  // 0x05: Design Capacity of Warning
-		0xFFFFFFFF,  // 0x06: Design Capacity of Low
-		0x00000001,  // 0x07: Capacity Granularity 1
-		0x00000001,  // 0x08: Capacity Granularity 2
-		"",          // 0x09: Model Number
-		"",          // 0x0a: Serial Number
-		"LION",      // 0x0b: Battery Type
-		""           // 0x0c: OEM Information
-	})
-
-	Name (PBIX, Package () {
-		0x00000000,  // 0x00: Revision
-		0x00000001,  // 0x01: Power Unit: mAh
-		0xFFFFFFFF,  // 0x02: Design Capacity
-		0xFFFFFFFF,  // 0x03: Last Full Charge Capacity
-		0x00000001,  // 0x04: Battery Technology: Rechargeable
-		0xFFFFFFFF,  // 0x05: Design Voltage
-		0x00000003,  // 0x06: Design Capacity of Warning
-		0xFFFFFFFF,  // 0x07: Design Capacity of Low
-		0x00000000,  // 0x08: Cycle Count
-		0x00018000,  // 0x09: Measurement Accuracy (98.3%?)
-		0x000001F4,  // 0x0a: Max Sampling Time (500ms)
-		0x0000000a,  // 0x0b: Min Sampling Time (10ms)
-		0xFFFFFFFF,  // 0x0c: Max Averaging Interval
-		0xFFFFFFFF,  // 0x0d: Min Averaging Interval
-		0x00000001,  // 0x0e: Capacity Granularity 1
-		0x00000001,  // 0x0f: Capacity Granularity 2
-		"",          // 0x10 Model Number
-		"",          // 0x11: Serial Number
-		"LION",      // 0x12: Battery Type
-		""           // 0x13: OEM Information
-	})
-
-	Name (PBST, Package () {
-		0x00000000,  // 0x00: Battery State
-		0xFFFFFFFF,  // 0x01: Battery Present Rate
-		0xFFFFFFFF,  // 0x02: Battery Remaining Capacity
-		0xFFFFFFFF,  // 0x03: Battery Present Voltage
-	})
-	Name (BSTP, 0)
-
-	// Workaround for full battery status, disabled by default,
-	// enabled via Kconfig for older boards lacking EC compensation.
-	Name (BFWK, CONFIG(EC_GOOGLE_CHROMEEC_NEEDS_BATTERY_WORKAROUND))
-
-	// Method to enable full battery workaround
-	Method (BFWE)
-	{
-		BFWK = 1
-	}
-
-	// Method to disable full battery workaround
-	Method (BFWD)
-	{
-		BFWK = 0
-	}
-
-	Method (_STA, 0, Serialized)
-	{
-		Return (BSTA (0))
-	}
-
-	Method (_BIF, 0, Serialized)
-	{
-		Return (BBIF (0, PBIF))
-	}
-
-	Method (_BIX, 0, Serialized)
-	{
-		Return (BBIX (0, PBIX))
-	}
-
-	Method (_BST, 0, Serialized)
-	{
-		Return (BBST (0, PBST, RefOf (BSTP), BFWK))
-	}
-}
+#define BATTERY_NAME	BAT0
+#define BATTERY_INDEX	0
+#define BATTERY_UID	1
+#include "battery_device.asl"
 
 #ifdef EC_ENABLE_SECOND_BATTERY_DEVICE
-Device (BAT1)
-{
-	Name (_HID, EISAID ("PNP0C0A"))
-	Name (_UID, 1)
-	Name (_PCL, Package () { \_SB })
-
-	Name (PBIF, Package () {
-		0x00000001,  // 0x00: Power Unit: mAh
-		0xFFFFFFFF,  // 0x01: Design Capacity
-		0xFFFFFFFF,  // 0x02: Last Full Charge Capacity
-		0x00000001,  // 0x03: Battery Technology: Rechargeable
-		0xFFFFFFFF,  // 0x04: Design Voltage
-		0x00000003,  // 0x05: Design Capacity of Warning
-		0xFFFFFFFF,  // 0x06: Design Capacity of Low
-		0x00000001,  // 0x07: Capacity Granularity 1
-		0x00000001,  // 0x08: Capacity Granularity 2
-		"",          // 0x09: Model Number
-		"",          // 0x0a: Serial Number
-		"LION",      // 0x0b: Battery Type
-		""           // 0x0c: OEM Information
-	})
-
-	Name (PBIX, Package () {
-		0x00000000,  // 0x00: Revision
-		0x00000001,  // 0x01: Power Unit: mAh
-		0xFFFFFFFF,  // 0x02: Design Capacity
-		0xFFFFFFFF,  // 0x03: Last Full Charge Capacity
-		0x00000001,  // 0x04: Battery Technology: Rechargeable
-		0xFFFFFFFF,  // 0x05: Design Voltage
-		0x00000003,  // 0x06: Design Capacity of Warning
-		0xFFFFFFFF,  // 0x07: Design Capacity of Low
-		0x00000000,  // 0x08: Cycle Count
-		0x00018000,  // 0x09: Measurement Accuracy (98.3%?)
-		0x000001F4,  // 0x0a: Max Sampling Time (500ms)
-		0x0000000a,  // 0x0b: Min Sampling Time (10ms)
-		0xFFFFFFFF,  // 0x0c: Max Averaging Interval
-		0xFFFFFFFF,  // 0x0d: Min Averaging Interval
-		0x00000001,  // 0x0e: Capacity Granularity 1
-		0x00000001,  // 0x0f: Capacity Granularity 2
-		"",          // 0x10 Model Number
-		"",          // 0x11: Serial Number
-		"LION",      // 0x12: Battery Type
-		""           // 0x13: OEM Information
-	})
-
-	Name (PBST, Package () {
-		0x00000000,  // 0x00: Battery State
-		0xFFFFFFFF,  // 0x01: Battery Present Rate
-		0xFFFFFFFF,  // 0x02: Battery Remaining Capacity
-		0xFFFFFFFF,  // 0x03: Battery Present Voltage
-	})
-	Name (BSTP, 0)
-
-	// Workaround for full battery status, disabled by default,
-	// enabled via Kconfig for older boards lacking EC compensation.
-	Name (BFWK, CONFIG(EC_GOOGLE_CHROMEEC_NEEDS_BATTERY_WORKAROUND))
-
-	// Method to enable full battery workaround
-	Method (BFWE)
-	{
-		BFWK = 1
-	}
-
-	// Method to disable full battery workaround
-	Method (BFWD)
-	{
-		BFWK = 0
-	}
-
-	Method (_STA, 0, Serialized)
-	{
-		Return (BSTA (1))
-	}
-
-	Method (_BIF, 0, Serialized)
-	{
-		Return (BBIF (1, PBIF))
-	}
-
-	Method (_BIX, 0, Serialized)
-	{
-		Return (BBIX (1, PBIX))
-	}
-
-	Method (_BST, 0, Serialized)
-	{
-		Return (BBST (1, PBST, RefOf (BSTP), BFWK))
-	}
-}
+#define BATTERY_NAME	BAT1
+#define BATTERY_INDEX	1
+#define BATTERY_UID	2
+#include "battery_device.asl"
 #endif

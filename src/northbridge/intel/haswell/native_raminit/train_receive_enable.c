@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include <console/console.h>
+#include <cpu/intel/haswell/haswell.h>
 #include <northbridge/intel/haswell/haswell.h>
 #include <types.h>
 
@@ -9,7 +10,7 @@
 
 #define RCVEN_PLOT	RAM_DEBUG
 
-static enum raminit_status change_rcven_timing(struct sysinfo *ctrl, const uint8_t channel)
+static enum nri_status change_rcven_timing(struct sysinfo *ctrl, const uint8_t channel)
 {
 	int16_t max_rcven = -4096;
 	int16_t min_rcven = 4096;
@@ -91,13 +92,13 @@ static enum raminit_status change_rcven_timing(struct sysinfo *ctrl, const uint8
 		printk(BIOS_ERR, "%s: IO COMP underflow\n", __func__);
 		printk(BIOS_ERR, "io_g_offset: %d\n", io_g_offset);
 		printk(BIOS_ERR, "rt_iocomp: %u\n", sc_io_lat.rt_iocomp);
-		return RAMINIT_STATUS_RCVEN_FAILURE;
+		return NRI_STATUS_RCVEN_FAILURE;
 	}
 	if (io_g_offset > 0 && io_g_offset > 0x3f - sc_io_lat.rt_iocomp) {
 		printk(BIOS_ERR, "%s: IO COMP overflow\n", __func__);
 		printk(BIOS_ERR, "io_g_offset: %d\n", io_g_offset);
 		printk(BIOS_ERR, "rt_iocomp: %u\n", sc_io_lat.rt_iocomp);
-		return RAMINIT_STATUS_RCVEN_FAILURE;
+		return NRI_STATUS_RCVEN_FAILURE;
 	}
 	sc_io_lat.rt_iocomp += io_g_offset;
 	ctrl->rt_io_comp[channel] = sc_io_lat.rt_iocomp;
@@ -110,7 +111,7 @@ static enum raminit_status change_rcven_timing(struct sysinfo *ctrl, const uint8
 		sc_io_lat.raw |= ctrl->io_latency[channel][rank] << shift;
 	}
 	mchbar_write32(SC_IO_LATENCY_ch(channel), sc_io_lat.raw);
-	return RAMINIT_STATUS_SUCCESS;
+	return NRI_STATUS_SUCCESS;
 }
 
 #define RL_START (256 + 24)
@@ -119,24 +120,24 @@ static enum raminit_status change_rcven_timing(struct sysinfo *ctrl, const uint8
 
 #define RE_NUM_SAMPLES	6
 
-static enum raminit_status verify_high_region(const int32_t center, const int32_t lwidth)
+static enum nri_status verify_high_region(const int32_t center, const int32_t lwidth)
 {
 	if (center > RL_STOP) {
 		/* Check if center of high was found where it should be */
 		printk(BIOS_ERR, "RcvEn: Center of high (%d) higher than expected\n", center);
-		return RAMINIT_STATUS_RCVEN_FAILURE;
+		return NRI_STATUS_RCVEN_FAILURE;
 	}
 	if (lwidth <= 32) {
 		/* Check if width is large enough */
 		printk(BIOS_ERR, "RcvEn: Width of high region (%d) too small\n", lwidth);
-		return RAMINIT_STATUS_RCVEN_FAILURE;
+		return NRI_STATUS_RCVEN_FAILURE;
 	}
 	if (lwidth >= 96) {
 		/* Since we're calibrating a phase, a too large region is a problem */
 		printk(BIOS_ERR, "RcvEn: Width of high region (%d) too large\n", lwidth);
-		return RAMINIT_STATUS_RCVEN_FAILURE;
+		return NRI_STATUS_RCVEN_FAILURE;
 	}
-	return RAMINIT_STATUS_SUCCESS;
+	return NRI_STATUS_SUCCESS;
 }
 
 static void program_io_latency(struct sysinfo *ctrl, const uint8_t channel, const uint8_t rank)
@@ -157,12 +158,22 @@ static void program_rl_delays(struct sysinfo *ctrl, const uint8_t rank, const ui
 	}
 }
 
-static bool sample_dqs(const uint8_t channel, const uint8_t byte)
+static bool sample_dqs(struct sysinfo *ctrl, const uint8_t channel, const uint8_t byte)
 {
-	return (get_data_train_feedback(channel, byte) & 0x1ff) >= BIT(RE_NUM_SAMPLES - 1);
+	return (get_data_train_fb(ctrl, channel, byte) & 0x1ff) >= BIT(RE_NUM_SAMPLES - 1);
 }
 
-enum raminit_status train_receive_enable(struct sysinfo *ctrl)
+static uint8_t get_rt_delta(const struct sysinfo *ctrl)
+{
+	if (is_hsw_ult() || ctrl->bdw)
+		return 2;
+	else if (ctrl->cpu_model == CRYSTALWELL_FAMILY) /* or HSW Trad A0 */
+		return 4;
+	else
+		return 0;
+}
+
+enum nri_status train_receive_enable(struct sysinfo *ctrl)
 {
 	const struct reut_box reut_addr = {
 		.col = {
@@ -182,7 +193,7 @@ enum raminit_status train_receive_enable(struct sysinfo *ctrl)
 	const uint16_t bytemask = BIT(ctrl->lanes) - 1;
 	const uint8_t fine_step = 1;
 
-	const uint8_t rt_delta = is_hsw_ult() ? 4 : 2;
+	const uint8_t rt_delta = get_rt_delta(ctrl);
 	const uint8_t rt_io_comp = 21 + rt_delta;
 	const uint8_t rt_latency = 16 + rt_delta;
 	setup_io_test(
@@ -201,16 +212,13 @@ enum raminit_status train_receive_enable(struct sysinfo *ctrl)
 		if (!does_ch_exist(ctrl, channel))
 			continue;
 
+		const struct channel_data *ch = &ctrl->ch[channel];
 		for (uint8_t byte = 0; byte < ctrl->lanes; byte++) {
-			union ddr_data_control_2_reg data_control_2 = {
-				.raw = ctrl->dq_control_2[channel][byte],
-			};
+			union ddr_data_control_2_reg data_control_2 = ch->dq_ctrl_2[byte];
 			data_control_2.force_rx_on = 1;
-			mchbar_write32(DQ_CONTROL_2(channel, byte), data_control_2.raw);
+			ddrio_write(ctrl, DDRIO_CTRL_2, channel, byte, data_control_2.raw);
 		}
-		union ddr_data_control_0_reg data_control_0 = {
-			.raw = ctrl->dq_control_0[channel],
-		};
+		union ddr_data_control_0_reg data_control_0 = ch->dq_ctrl_0;
 		if (ctrl->lpddr) {
 			/**
 			 * W/A for b4618574 - @todo: remove for HSW ULT C0
@@ -219,16 +227,16 @@ enum raminit_status train_receive_enable(struct sysinfo *ctrl)
 			 * at the end of this function from the host structure.
 			 */
 			data_control_0.lpddr_mode = 0;
-			mchbar_write32(DDR_DATA_ch_CONTROL_0(channel), data_control_0.raw);
+			ddrio_write(ctrl, DDRIO_CTRL_0, channel, 0xff, data_control_0.raw);
 		}
 		data_control_0.force_odt_on     = 1;
 		data_control_0.rl_training_mode = 1;
-		mchbar_write32(DDR_DATA_ch_CONTROL_0(channel), data_control_0.raw);
+		ddrio_write(ctrl, DDRIO_CTRL_0, channel, 0xff, data_control_0.raw);
 		mchbar_write32(SC_IO_LATENCY_ch(channel), (union sc_io_latency_reg) {
 			.rt_iocomp = rt_io_comp,
 		}.raw);
 	}
-	enum raminit_status status = RAMINIT_STATUS_SUCCESS;
+	enum nri_status status = NRI_STATUS_SUCCESS;
 	for (uint8_t rank = 0; rank < NUM_SLOTRANKS; rank++) {
 		if (!does_rank_exist(ctrl, rank))
 			continue;
@@ -280,7 +288,7 @@ enum raminit_status train_receive_enable(struct sysinfo *ctrl)
 
 				printk(RCVEN_PLOT, "\t");
 				for (uint8_t byte = 0; byte < ctrl->lanes; byte++) {
-					const bool high = sample_dqs(channel, byte);
+					const bool high = sample_dqs(ctrl, channel, byte);
 					printk(RCVEN_PLOT, high ? ". " : "# ");
 					phase_record_pass(
 						&region_data[channel][byte],
@@ -348,7 +356,7 @@ enum raminit_status train_receive_enable(struct sysinfo *ctrl)
 				printk(RCVEN_PLOT, "  %2u\t", ctrl->io_latency[channel][rank]);
 				uint16_t highs = 0;
 				for (uint8_t byte = 0; byte < ctrl->lanes; byte++) {
-					const bool high = sample_dqs(channel, byte);
+					const bool high = sample_dqs(ctrl, channel, byte);
 					printk(RCVEN_PLOT, high ? "H " : "L ");
 					if (high)
 						highs |= BIT(byte);
@@ -377,7 +385,7 @@ enum raminit_status train_receive_enable(struct sysinfo *ctrl)
 						printk(BIOS_ERR,
 							"For channel %u, rank %u, byte %u\n",
 							channel, rank, byte);
-						status = RAMINIT_STATUS_RCVEN_FAILURE;
+						status = NRI_STATUS_RCVEN_FAILURE;
 						goto clean_up;
 					}
 					ctrl->rcven[channel][rank][byte] -= 128;
@@ -437,7 +445,7 @@ enum raminit_status train_receive_enable(struct sysinfo *ctrl)
 						printk(RCVEN_PLOT, ". ");
 						continue;
 					}
-					const bool pass = sample_dqs(channel, byte);
+					const bool pass = sample_dqs(ctrl, channel, byte);
 					printk(RCVEN_PLOT, pass ? ". " : "# ");
 					if (pass) {
 						ch_result[channel] |= BIT(byte);
@@ -473,7 +481,7 @@ enum raminit_status train_receive_enable(struct sysinfo *ctrl)
 							: " *** Check this byte! ***");
 				}
 			}
-			status = RAMINIT_STATUS_RCVEN_FAILURE;
+			status = NRI_STATUS_RCVEN_FAILURE;
 			goto clean_up;
 		}
 
@@ -504,6 +512,7 @@ clean_up:
 		if (!does_ch_exist(ctrl, channel))
 			continue;
 
+		const struct channel_data *ch = &ctrl->ch[channel];
 		if (ctrl->lpddr) {
 			/**
 			 * W/A for b4618574 - @todo: remove for HSW ULT C0
@@ -511,16 +520,13 @@ clean_up:
 			 * this training step. This write will disable force_odt_on while still
 			 * keeping LPDDR mode disabled. Second write will restore LPDDR mode.
 			 */
-			union ddr_data_control_0_reg data_control_0 = {
-				.raw = ctrl->dq_control_0[channel],
-			};
+			union ddr_data_control_0_reg data_control_0 = ch->dq_ctrl_0;
 			data_control_0.lpddr_mode = 0;
-			mchbar_write32(DDR_DATA_ch_CONTROL_0(channel), data_control_0.raw);
+			ddrio_write(ctrl, DDRIO_CTRL_0, channel, 0xff, data_control_0.raw);
 		}
-		mchbar_write32(DDR_DATA_ch_CONTROL_0(channel), ctrl->dq_control_0[channel]);
+		ddrio_write(ctrl, DDRIO_CTRL_0, channel, 0xff, ch->dq_ctrl_0.raw);
 		for (uint8_t byte = 0; byte < ctrl->lanes; byte++) {
-			mchbar_write32(DQ_CONTROL_2(channel, byte),
-					ctrl->dq_control_2[channel][byte]);
+			ddrio_write(ctrl, DDRIO_CTRL_2, channel, byte, ch->dq_ctrl_2[byte].raw);
 		}
 	}
 	io_reset();
